@@ -1339,6 +1339,12 @@ static void DrawMenu()
             if (ImGui::Button("Load config"))
                 LoadConfig();
             ImGui::SameLine();
+            if (ImGui::Button("Reset settings"))
+            {
+                g_settings = Settings{};
+                SaveConfig();
+            }
+            ImGui::SameLine();
             if (ImGui::Button("Add waypoint here"))
             {
                 std::lock_guard<std::mutex> lock(g_gameMutex);
@@ -1400,6 +1406,7 @@ struct Overlay
         MARGINS margins{-1, -1, -1, -1};
         DwmExtendFrameIntoClientArea(hwnd, &margins);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         return true;
     }
 
@@ -1461,7 +1468,47 @@ struct Overlay
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-        ImGui::StyleColorsDark();
+        ImGui::StyleColorsLight();
+        {
+            ImGuiStyle& st = ImGui::GetStyle();
+            st.WindowRounding = 14.f;
+            st.ChildRounding = 12.f;
+            st.FrameRounding = 10.f;
+            st.PopupRounding = 12.f;
+            st.ScrollbarRounding = 12.f;
+            st.GrabRounding = 10.f;
+            st.TabRounding = 10.f;
+            st.WindowPadding = ImVec2(14.f, 14.f);
+            st.FramePadding = ImVec2(10.f, 6.f);
+            st.ItemSpacing = ImVec2(10.f, 8.f);
+            st.WindowBorderSize = 0.f;
+            st.FrameBorderSize = 0.f;
+            ImVec4* c = st.Colors;
+            c[ImGuiCol_WindowBg] = ImVec4(0.93f, 0.95f, 0.99f, 0.97f);
+            c[ImGuiCol_ChildBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.92f);
+            c[ImGuiCol_PopupBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.98f);
+            c[ImGuiCol_FrameBg] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
+            c[ImGuiCol_FrameBgHovered] = ImVec4(0.84f, 0.89f, 0.96f, 1.00f);
+            c[ImGuiCol_FrameBgActive] = ImVec4(0.78f, 0.85f, 0.95f, 1.00f);
+            c[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+            c[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+            c[ImGuiCol_Header] = ImVec4(0.20f, 0.45f, 0.95f, 0.18f);
+            c[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.28f);
+            c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.38f);
+            c[ImGuiCol_Tab] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
+            c[ImGuiCol_TabHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.35f);
+            c[ImGuiCol_TabActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
+            c[ImGuiCol_Button] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
+            c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.52f, 1.00f, 1.00f);
+            c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
+            c[ImGuiCol_CheckMark] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
+            c[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
+            c[ImGuiCol_SliderGrabActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
+            c[ImGuiCol_Text] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+            c[ImGuiCol_TextDisabled] = ImVec4(0.45f, 0.50f, 0.58f, 1.00f);
+            c[ImGuiCol_Border] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
+            c[ImGuiCol_Separator] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
+        }
         ImGui_ImplWin32_Init(hwnd);
         ImGui_ImplDX11_Init(device, context);
         imguiReady = true;
@@ -1607,17 +1654,20 @@ static void RunOverlay()
 
     while (g_running.load())
     {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
         // Menu toggle
         if (KeyPressed(g_settings.menuKey))
         {
             const bool open = !g_menuOpen.load();
             g_menuOpen.store(open);
             SetClickThrough(overlay.hwnd, !open);
-            if (open)
-            {
-                SetForegroundWindow(overlay.hwnd);
-                SetFocus(overlay.hwnd);
-            }
+            if (!open && roblox && IsWindow(roblox))
+                SetForegroundWindow(roblox);
         }
         if (KeyPressed(g_settings.unloadKey))
         {
