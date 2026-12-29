@@ -1,21 +1,21 @@
 #pragma once
-// Forma External - Roblox 0.751.0.7511602 (version-c1f9d027352b4852) offsets.
-// Source: vexor.wtf dump for version-c1f9d027352b4852 + FormaModule client offsets.
+// Forma External - Roblox 0.751.0.7511608 (version-dad5a61e875c45b3) offsets.
+// Source: Credoxy 3.8.9 dump for version-dad5a61e875c45b3 + FormaModule client offsets.
 #include <cstdint>
 
 namespace Offsets
 {
-inline constexpr const char* ClientVersion = "version-c1f9d027352b4852";
+inline constexpr const char* ClientVersion = "version-dad5a61e875c45b3";
 
 namespace FakeDataModel
 {
-inline constexpr uintptr_t Pointer = 0x940d350;
+inline constexpr uintptr_t Pointer = 0x940f410;
 inline constexpr uintptr_t RealDataModel = 0x1f8;
 } // namespace FakeDataModel
 
 namespace VisualEngine
 {
-inline constexpr uintptr_t Pointer = 0x8e87878;
+inline constexpr uintptr_t Pointer = 0x8e898f8;
 inline constexpr uintptr_t ViewMatrix = 0x1b0;
 inline constexpr uintptr_t Dimensions = 0xb10;
 inline constexpr uintptr_t FakeDataModel = 0xaf0;
@@ -147,7 +147,7 @@ inline constexpr uintptr_t OutdoorAmbient = 0xe8;
 namespace TaskScheduler
 {
 inline constexpr uintptr_t MaxFPS = 0xb0;
-inline constexpr uintptr_t Pointer = 0x939d9e8;
+inline constexpr uintptr_t Pointer = 0x939fa88;
 } // namespace TaskScheduler
 
 namespace Model
@@ -166,7 +166,7 @@ namespace Sound
 inline constexpr uintptr_t IsPlaying = 0x118;
 inline constexpr uintptr_t Looped = 0x115;
 inline constexpr uintptr_t PlaybackSpeed = 0xfc;
-inline constexpr uintptr_t SoundId = 0xb0;
+inline constexpr uintptr_t SoundId = 0xa0;
 inline constexpr uintptr_t Volume = 0x110;
 } // namespace Sound
 
@@ -216,7 +216,7 @@ namespace ProximityPrompt
 inline constexpr uintptr_t ActionText = 0x98;
 inline constexpr uintptr_t Enabled = 0x13e;
 inline constexpr uintptr_t HoldDuration = 0x128;
-inline constexpr uintptr_t KeyCode = 0x12c;
+inline constexpr uintptr_t KeyCode = 0xac;
 inline constexpr uintptr_t MaxActivationDistance = 0x130;
 inline constexpr uintptr_t ObjectText = 0xd8;
 } // namespace ProximityPrompt
@@ -260,18 +260,18 @@ inline constexpr uintptr_t Position = 0x2a8;
 inline constexpr uintptr_t Size = 0x2c8;
 inline constexpr uintptr_t Text = 0xa38;
 inline constexpr uintptr_t TextColor3 = 0xae8;
-inline constexpr uintptr_t Visible = 0x827;
+inline constexpr uintptr_t Visible = 0x345;
 } // namespace GuiObject
 
 namespace MeshPart
 {
-inline constexpr uintptr_t MeshId = 0x310;
-inline constexpr uintptr_t Texture = 0x340;
+inline constexpr uintptr_t MeshId = 0x300;
+inline constexpr uintptr_t Texture = 0x330;
 } // namespace MeshPart
 
 namespace SpecialMesh
 {
-inline constexpr uintptr_t MeshId = 0xe0;
+inline constexpr uintptr_t MeshId = 0xd0;
 inline constexpr uintptr_t Scale = 0xac;
 } // namespace SpecialMesh
 
@@ -279,7 +279,7 @@ namespace Sky
 {
 inline constexpr uintptr_t MoonAngularSize = 0x22c;
 inline constexpr uintptr_t StarCount = 0x230;
-inline constexpr uintptr_t SunAngularSize = 0x224;
+inline constexpr uintptr_t SunAngularSize = 0x234;
 } // namespace Sky
 
 namespace Terrain
@@ -301,7 +301,7 @@ inline constexpr uintptr_t Haze = 0xc0;
 namespace LuaVM
 {
 inline constexpr uintptr_t SetGC = 0x8;
-inline constexpr uintptr_t collectgarbage = 0x21a2300;
+inline constexpr uintptr_t collectgarbage = 0x21a2300; // unverified for 0.751.0.7511608
 } // namespace LuaVM
 
 namespace Luau
@@ -349,7 +349,7 @@ inline constexpr uintptr_t source = 0x50;
 
 namespace ByteCode
 {
-inline constexpr uintptr_t Pointer = 0x10;
-inline constexpr uintptr_t Size = 0x20;
+inline constexpr uintptr_t Pointer = 0x18;
+inline constexpr uintptr_t Size = 0x28;
 } // namespace ByteCode
 } // namespace Offsets
