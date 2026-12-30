@@ -1,4 +1,4 @@
-# Forma External v1.3.0
+# Forma External v1.4.0
 
 Real external overlay for Roblox 0.751.0.7511608 (`version-dad5a61e875c45b3`).
 
@@ -36,6 +36,14 @@ live DataModel (in game) rather than an idle app window.
 `FormaExternal.exe --selftest` attaches, reads the game state once and writes
 `%LOCALAPPDATA%\Forma\external-selftest.txt` (pid, base, DataModel, view matrix,
 players, projected screen positions) then exits.
+
+## Interface
+
+The menu is a dark, card-based shell in the style of Orion: a title bar with the
+Forma mark and attach status, a left sidebar (Home, Aimbot, Visuals, Movement,
+Automation, Farming, State, Scripts, Dev, Keybinds, Settings), section cards with
+toggle switches and sliders, and a footer with the local player and the menu key.
+The light palette is available from Settings -> Dark theme.
 
 ## Features
 

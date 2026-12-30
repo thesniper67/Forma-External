@@ -1,4 +1,4 @@
-// Forma External v1.3.0 - real external overlay for Roblox 0.751.0.7511608.
+// Forma External v1.4.0 - real external overlay for Roblox 0.751.0.7511608.
 // Separate process: reads RobloxPlayerBeta.exe memory with the Forma offsets,
 // renders an ImGui overlay over the Roblox window, and writes movement values.
 #include <windows.h>
@@ -32,7 +32,7 @@
 using json = nlohmann::json;
 using namespace ext;
 
-inline constexpr const char* kVersion = "1.3.0";
+inline constexpr const char* kVersion = "1.4.0";
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -208,7 +208,7 @@ struct Settings
     bool showWatermark = true;
     bool hideUnfocused = false;
     bool streamProof = false;
-    bool darkTheme = false;
+    bool darkTheme = true;
     bool showNotifications = true;
 
     // Keybinds
@@ -1999,6 +1999,75 @@ static void LoadConfig()
 // ---------------------------------------------------------------------------
 // Theme, notifications, key names and keybind capture
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Theme, fonts and custom widgets
+// ---------------------------------------------------------------------------
+struct UiTheme
+{
+    ImU32 windowBg, sideBg, cardBg, cardBorder, rowLine, frameBg, frameHover;
+    ImU32 text, dim, faint, navHover, navActive, navAccent;
+    ImU32 accent, toggleOff, knobOff, knobOn, pillBg, pillHover, pillActive;
+    ImU32 headerLine, okDot, warnDot, footerBg;
+    ImVec4 textV, dimV, accentV;
+};
+static UiTheme g_th;
+static ImFont* g_fontBody = nullptr;
+static ImFont* g_fontBold = nullptr;
+static ImFont* g_fontSmall = nullptr;
+static ImFont* g_fontTitle = nullptr;
+static ImFont* g_fontBrand = nullptr;
+static HWND g_overlayHwnd = nullptr;
+static HWND g_robloxHwnd = nullptr;
+static int g_page = 0;
+static float g_rowW = 600.f;
+static float g_rowX = 0.f, g_rowY = 0.f, g_rowH = 0.f;
+static ImVec2 g_rowNext(0.f, 0.f);
+static bool g_cardFirst = true;
+static std::unordered_map<unsigned int, float> g_anim;
+
+static void SetClickThrough(HWND hwnd, bool clickThrough);
+
+static ImU32 MixCol(ImU32 a, ImU32 b, float t)
+{
+    t = std::clamp(t, 0.f, 1.f);
+    const float ar = static_cast<float>((a >> 0) & 0xFF), ag = static_cast<float>((a >> 8) & 0xFF), ab = static_cast<float>((a >> 16) & 0xFF), aa = static_cast<float>((a >> 24) & 0xFF);
+    const float br = static_cast<float>((b >> 0) & 0xFF), bg = static_cast<float>((b >> 8) & 0xFF), bb = static_cast<float>((b >> 16) & 0xFF), ba = static_cast<float>((b >> 24) & 0xFF);
+    const ImU32 r = static_cast<ImU32>(ar + (br - ar) * t);
+    const ImU32 g = static_cast<ImU32>(ag + (bg - ag) * t);
+    const ImU32 bl = static_cast<ImU32>(ab + (bb - ab) * t);
+    const ImU32 al = static_cast<ImU32>(aa + (ba - aa) * t);
+    return (al << 24) | (bl << 16) | (g << 8) | r;
+}
+
+static ImU32 Rgb(int r, int g, int b, int a = 255)
+{
+    return IM_COL32(r, g, b, a);
+}
+
+static void LoadFonts()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    ImFont* body = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16.5f);
+    if (!body)
+        body = io.Fonts->AddFontDefault();
+    g_fontBody = body;
+    g_fontBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 16.5f);
+    if (!g_fontBold)
+        g_fontBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 16.5f);
+    if (!g_fontBold)
+        g_fontBold = body;
+    g_fontSmall = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 13.5f);
+    if (!g_fontSmall)
+        g_fontSmall = body;
+    g_fontTitle = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 26.f);
+    if (!g_fontTitle)
+        g_fontTitle = g_fontBold;
+    g_fontBrand = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 18.f);
+    if (!g_fontBrand)
+        g_fontBrand = g_fontBold;
+    io.FontDefault = body;
+}
+
 static void ApplyTheme(bool dark)
 {
     ImGuiStyle& st = ImGui::GetStyle();
@@ -2006,71 +2075,481 @@ static void ApplyTheme(bool dark)
         ImGui::StyleColorsDark();
     else
         ImGui::StyleColorsLight();
-    st.WindowRounding = 14.f;
+    st.WindowRounding = 16.f;
     st.ChildRounding = 12.f;
-    st.FrameRounding = 10.f;
+    st.FrameRounding = 9.f;
     st.PopupRounding = 12.f;
     st.ScrollbarRounding = 12.f;
-    st.GrabRounding = 10.f;
+    st.GrabRounding = 8.f;
     st.TabRounding = 10.f;
     st.WindowPadding = ImVec2(14.f, 14.f);
-    st.FramePadding = ImVec2(10.f, 6.f);
+    st.FramePadding = ImVec2(10.f, 5.f);
     st.ItemSpacing = ImVec2(10.f, 8.f);
     st.WindowBorderSize = 0.f;
     st.FrameBorderSize = 0.f;
+    st.ScrollbarSize = 8.f;
     ImVec4* c = st.Colors;
     if (dark)
     {
-        c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.13f, 0.97f);
-        c[ImGuiCol_ChildBg] = ImVec4(0.12f, 0.13f, 0.17f, 0.94f);
-        c[ImGuiCol_PopupBg] = ImVec4(0.12f, 0.13f, 0.17f, 0.98f);
-        c[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.18f, 0.23f, 1.00f);
-        c[ImGuiCol_FrameBgHovered] = ImVec4(0.20f, 0.23f, 0.30f, 1.00f);
-        c[ImGuiCol_FrameBgActive] = ImVec4(0.24f, 0.28f, 0.36f, 1.00f);
-        c[ImGuiCol_TitleBg] = ImVec4(0.07f, 0.08f, 0.11f, 1.00f);
-        c[ImGuiCol_TitleBgActive] = ImVec4(0.07f, 0.08f, 0.11f, 1.00f);
-        c[ImGuiCol_Header] = ImVec4(0.26f, 0.52f, 1.00f, 0.28f);
-        c[ImGuiCol_HeaderHovered] = ImVec4(0.26f, 0.52f, 1.00f, 0.38f);
-        c[ImGuiCol_HeaderActive] = ImVec4(0.26f, 0.52f, 1.00f, 0.48f);
-        c[ImGuiCol_Tab] = ImVec4(0.14f, 0.16f, 0.21f, 1.00f);
-        c[ImGuiCol_TabHovered] = ImVec4(0.26f, 0.52f, 1.00f, 0.45f);
-        c[ImGuiCol_TabActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
-        c[ImGuiCol_Button] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
-        c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.52f, 1.00f, 1.00f);
-        c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
-        c[ImGuiCol_CheckMark] = ImVec4(0.36f, 0.60f, 1.00f, 1.00f);
-        c[ImGuiCol_SliderGrab] = ImVec4(0.30f, 0.56f, 1.00f, 1.00f);
-        c[ImGuiCol_SliderGrabActive] = ImVec4(0.42f, 0.66f, 1.00f, 1.00f);
-        c[ImGuiCol_Text] = ImVec4(0.92f, 0.94f, 0.98f, 1.00f);
-        c[ImGuiCol_TextDisabled] = ImVec4(0.55f, 0.60f, 0.70f, 1.00f);
-        c[ImGuiCol_Border] = ImVec4(0.24f, 0.27f, 0.34f, 0.70f);
-        c[ImGuiCol_Separator] = ImVec4(0.24f, 0.27f, 0.34f, 0.70f);
+        g_th.windowBg = Rgb(18, 18, 21);
+        g_th.sideBg = Rgb(15, 15, 17);
+        g_th.footerBg = Rgb(15, 15, 17);
+        g_th.cardBg = Rgb(24, 24, 28);
+        g_th.cardBorder = Rgb(38, 38, 44);
+        g_th.rowLine = Rgb(34, 34, 39);
+        g_th.frameBg = Rgb(32, 32, 37);
+        g_th.frameHover = Rgb(42, 42, 48);
+        g_th.text = Rgb(238, 238, 242);
+        g_th.dim = Rgb(122, 122, 132);
+        g_th.faint = Rgb(86, 86, 96);
+        g_th.navHover = Rgb(28, 28, 32);
+        g_th.navActive = Rgb(38, 38, 43);
+        g_th.navAccent = Rgb(238, 238, 242);
+        g_th.accent = Rgb(232, 232, 236);
+        g_th.toggleOff = Rgb(44, 44, 50);
+        g_th.knobOff = Rgb(118, 118, 128);
+        g_th.knobOn = Rgb(18, 18, 21);
+        g_th.pillBg = Rgb(36, 36, 42);
+        g_th.pillHover = Rgb(48, 48, 56);
+        g_th.pillActive = Rgb(60, 60, 70);
+        g_th.headerLine = Rgb(30, 30, 35);
+        g_th.okDot = Rgb(240, 240, 244);
+        g_th.warnDot = Rgb(232, 92, 72);
+        g_th.textV = ImVec4(0.93f, 0.93f, 0.95f, 1.f);
+        g_th.dimV = ImVec4(0.48f, 0.48f, 0.52f, 1.f);
+        g_th.accentV = ImVec4(0.91f, 0.91f, 0.93f, 1.f);
+        c[ImGuiCol_Text] = g_th.textV;
+        c[ImGuiCol_TextDisabled] = g_th.dimV;
+        c[ImGuiCol_WindowBg] = ImVec4(0.071f, 0.071f, 0.082f, 1.f);
+        c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_PopupBg] = ImVec4(0.09f, 0.09f, 0.10f, 0.99f);
+        c[ImGuiCol_Border] = ImVec4(0.15f, 0.15f, 0.17f, 1.f);
+        c[ImGuiCol_Separator] = ImVec4(0.15f, 0.15f, 0.17f, 1.f);
+        c[ImGuiCol_FrameBg] = ImVec4(0.125f, 0.125f, 0.145f, 1.f);
+        c[ImGuiCol_FrameBgHovered] = ImVec4(0.165f, 0.165f, 0.19f, 1.f);
+        c[ImGuiCol_FrameBgActive] = ImVec4(0.20f, 0.20f, 0.23f, 1.f);
+        c[ImGuiCol_Button] = ImVec4(0.14f, 0.14f, 0.16f, 1.f);
+        c[ImGuiCol_ButtonHovered] = ImVec4(0.19f, 0.19f, 0.22f, 1.f);
+        c[ImGuiCol_ButtonActive] = ImVec4(0.24f, 0.24f, 0.28f, 1.f);
+        c[ImGuiCol_CheckMark] = g_th.accentV;
+        c[ImGuiCol_SliderGrab] = ImVec4(0.80f, 0.80f, 0.84f, 1.f);
+        c[ImGuiCol_SliderGrabActive] = ImVec4(0.92f, 0.92f, 0.95f, 1.f);
+        c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_ScrollbarGrab] = ImVec4(0.24f, 0.24f, 0.27f, 1.f);
+        c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.32f, 0.32f, 0.36f, 1.f);
+        c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.40f, 0.40f, 0.45f, 1.f);
+        c[ImGuiCol_Header] = ImVec4(0.16f, 0.16f, 0.19f, 1.f);
+        c[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.20f, 0.24f, 1.f);
+        c[ImGuiCol_HeaderActive] = ImVec4(0.24f, 0.24f, 0.28f, 1.f);
+        c[ImGuiCol_TextSelectedBg] = ImVec4(0.35f, 0.35f, 0.42f, 0.6f);
+        c[ImGuiCol_Tab] = ImVec4(0.10f, 0.10f, 0.12f, 1.f);
+        c[ImGuiCol_TabHovered] = ImVec4(0.20f, 0.20f, 0.24f, 1.f);
+        c[ImGuiCol_TabActive] = ImVec4(0.24f, 0.24f, 0.28f, 1.f);
         return;
     }
-    c[ImGuiCol_WindowBg] = ImVec4(0.93f, 0.95f, 0.99f, 0.97f);
-    c[ImGuiCol_ChildBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.92f);
-    c[ImGuiCol_PopupBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.98f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.84f, 0.89f, 0.96f, 1.00f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.78f, 0.85f, 0.95f, 1.00f);
-    c[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-    c[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-    c[ImGuiCol_Header] = ImVec4(0.20f, 0.45f, 0.95f, 0.18f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.28f);
-    c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.38f);
-    c[ImGuiCol_Tab] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
-    c[ImGuiCol_TabHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.35f);
-    c[ImGuiCol_TabActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
-    c[ImGuiCol_Button] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.52f, 1.00f, 1.00f);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
-    c[ImGuiCol_CheckMark] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
-    c[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
-    c[ImGuiCol_Text] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-    c[ImGuiCol_TextDisabled] = ImVec4(0.45f, 0.50f, 0.58f, 1.00f);
-    c[ImGuiCol_Border] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
-    c[ImGuiCol_Separator] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
+    g_th.windowBg = Rgb(248, 248, 250);
+    g_th.sideBg = Rgb(240, 240, 244);
+    g_th.footerBg = Rgb(240, 240, 244);
+    g_th.cardBg = Rgb(255, 255, 255);
+    g_th.cardBorder = Rgb(226, 226, 232);
+    g_th.rowLine = Rgb(236, 236, 240);
+    g_th.frameBg = Rgb(236, 236, 240);
+    g_th.frameHover = Rgb(226, 226, 232);
+    g_th.text = Rgb(22, 22, 26);
+    g_th.dim = Rgb(112, 112, 124);
+    g_th.faint = Rgb(150, 150, 160);
+    g_th.navHover = Rgb(230, 230, 236);
+    g_th.navActive = Rgb(222, 222, 230);
+    g_th.navAccent = Rgb(22, 22, 26);
+    g_th.accent = Rgb(28, 28, 34);
+    g_th.toggleOff = Rgb(208, 208, 216);
+    g_th.knobOff = Rgb(150, 150, 160);
+    g_th.knobOn = Rgb(255, 255, 255);
+    g_th.pillBg = Rgb(232, 232, 238);
+    g_th.pillHover = Rgb(222, 222, 230);
+    g_th.pillActive = Rgb(210, 210, 220);
+    g_th.headerLine = Rgb(230, 230, 235);
+    g_th.okDot = Rgb(40, 160, 90);
+    g_th.warnDot = Rgb(220, 80, 60);
+    g_th.textV = ImVec4(0.09f, 0.09f, 0.10f, 1.f);
+    g_th.dimV = ImVec4(0.44f, 0.44f, 0.49f, 1.f);
+    g_th.accentV = ImVec4(0.11f, 0.11f, 0.13f, 1.f);
+    c[ImGuiCol_Text] = g_th.textV;
+    c[ImGuiCol_TextDisabled] = g_th.dimV;
+    c[ImGuiCol_WindowBg] = ImVec4(0.973f, 0.973f, 0.98f, 1.f);
+    c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_PopupBg] = ImVec4(1.f, 1.f, 1.f, 0.99f);
+    c[ImGuiCol_Border] = ImVec4(0.86f, 0.86f, 0.88f, 1.f);
+    c[ImGuiCol_Separator] = ImVec4(0.88f, 0.88f, 0.90f, 1.f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.925f, 0.925f, 0.94f, 1.f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.89f, 0.89f, 0.91f, 1.f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.86f, 0.86f, 0.89f, 1.f);
+    c[ImGuiCol_Button] = ImVec4(0.91f, 0.91f, 0.93f, 1.f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.87f, 0.87f, 0.90f, 1.f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.82f, 0.82f, 0.86f, 1.f);
+    c[ImGuiCol_CheckMark] = g_th.accentV;
+    c[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.20f, 0.24f, 1.f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.10f, 0.10f, 0.13f, 1.f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.78f, 0.78f, 0.82f, 1.f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.70f, 0.70f, 0.75f, 1.f);
+    c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.62f, 0.62f, 0.68f, 1.f);
+    c[ImGuiCol_Header] = ImVec4(0.90f, 0.90f, 0.92f, 1.f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.86f, 0.86f, 0.89f, 1.f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.82f, 0.82f, 0.86f, 1.f);
+    c[ImGuiCol_TextSelectedBg] = ImVec4(0.60f, 0.60f, 0.68f, 0.5f);
+    c[ImGuiCol_Tab] = ImVec4(0.92f, 0.92f, 0.94f, 1.f);
+    c[ImGuiCol_TabHovered] = ImVec4(0.86f, 0.86f, 0.89f, 1.f);
+    c[ImGuiCol_TabActive] = ImVec4(0.82f, 0.82f, 0.86f, 1.f);
+}
+
+static void DrawSpaced(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 col, const char* text, float spacing)
+{
+    const ImVec2 ts = font->CalcTextSizeA(size, 1e30f, 0.f, text);
+    dl->AddText(font, size, pos, col, text);
+    (void)ts;
+    if (spacing <= 0.f)
+        return;
+    // Re-draw glyph by glyph for letter spacing.
+    float x = pos.x;
+    for (const char* p = text; *p; ++p)
+    {
+        char ch[2]{*p, 0};
+        dl->AddText(font, size, ImVec2(x, pos.y), col, ch);
+        x += font->CalcTextSizeA(size, 1e30f, 0.f, ch).x + spacing;
+    }
+}
+
+static void SpacedText(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 col, const char* text, float spacing)
+{
+    float x = pos.x;
+    for (const char* p = text; *p; ++p)
+    {
+        char ch[2]{*p, 0};
+        dl->AddText(font, size, ImVec2(x, pos.y), col, ch);
+        x += font->CalcTextSizeA(size, 1e30f, 0.f, ch).x + spacing;
+    }
+}
+
+enum UiIcon
+{
+    IC_HOME, IC_AIM, IC_EYE, IC_BOLT, IC_MOVE, IC_AUTO, IC_FARM, IC_STATE, IC_TERMINAL, IC_CODE, IC_KEY, IC_GEAR
+};
+
+static void DrawIcon(ImDrawList* dl, int icon, ImVec2 c, ImU32 col)
+{
+    const float t = 1.7f;
+    switch (icon)
+    {
+    case IC_HOME:
+        dl->AddLine(ImVec2(c.x - 8.5f, c.y - 0.5f), ImVec2(c.x, c.y - 8.5f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y - 8.5f), ImVec2(c.x + 8.5f, c.y - 0.5f), col, t);
+        dl->AddRect(ImVec2(c.x - 6.f, c.y - 0.5f), ImVec2(c.x + 6.f, c.y + 8.5f), col, 1.5f, 0, t);
+        break;
+    case IC_AIM:
+        dl->AddCircle(c, 6.5f, col, 28, t);
+        dl->AddCircleFilled(c, 1.6f, col);
+        dl->AddLine(ImVec2(c.x - 10.5f, c.y), ImVec2(c.x - 4.f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x + 4.f, c.y), ImVec2(c.x + 10.5f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x, c.y - 10.5f), ImVec2(c.x, c.y - 4.f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y + 4.f), ImVec2(c.x, c.y + 10.5f), col, t);
+        break;
+    case IC_EYE:
+        dl->AddBezierQuadratic(ImVec2(c.x - 10.f, c.y), ImVec2(c.x, c.y - 10.f), ImVec2(c.x + 10.f, c.y), col, t);
+        dl->AddBezierQuadratic(ImVec2(c.x - 10.f, c.y), ImVec2(c.x, c.y + 10.f), ImVec2(c.x + 10.f, c.y), col, t);
+        dl->AddCircleFilled(c, 2.8f, col);
+        break;
+    case IC_BOLT:
+    {
+        const ImVec2 pts[7] = {{c.x + 2.f, c.y - 10.f}, {c.x - 6.f, c.y + 1.f}, {c.x - 1.f, c.y + 1.f},
+                               {c.x - 3.f, c.y + 10.f}, {c.x + 6.f, c.y - 2.f}, {c.x + 1.f, c.y - 2.f}, {c.x + 2.f, c.y - 10.f}};
+        dl->AddPolyline(pts, 7, col, 0, t);
+        break;
+    }
+    case IC_MOVE:
+        dl->AddLine(ImVec2(c.x - 9.f, c.y), ImVec2(c.x + 9.f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x, c.y - 9.f), ImVec2(c.x, c.y + 9.f), col, t);
+        dl->AddLine(ImVec2(c.x - 9.f, c.y), ImVec2(c.x - 5.f, c.y - 3.5f), col, t);
+        dl->AddLine(ImVec2(c.x - 9.f, c.y), ImVec2(c.x - 5.f, c.y + 3.5f), col, t);
+        dl->AddLine(ImVec2(c.x + 9.f, c.y), ImVec2(c.x + 5.f, c.y - 3.5f), col, t);
+        dl->AddLine(ImVec2(c.x + 9.f, c.y), ImVec2(c.x + 5.f, c.y + 3.5f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y - 9.f), ImVec2(c.x - 3.5f, c.y - 5.f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y - 9.f), ImVec2(c.x + 3.5f, c.y - 5.f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y + 9.f), ImVec2(c.x - 3.5f, c.y + 5.f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y + 9.f), ImVec2(c.x + 3.5f, c.y + 5.f), col, t);
+        break;
+    case IC_AUTO:
+        dl->AddLine(ImVec2(c.x - 9.f, c.y - 4.f), ImVec2(c.x + 9.f, c.y - 4.f), col, t);
+        dl->AddCircleFilled(ImVec2(c.x - 2.f, c.y - 4.f), 2.6f, col);
+        dl->AddLine(ImVec2(c.x - 9.f, c.y + 4.f), ImVec2(c.x + 9.f, c.y + 4.f), col, t);
+        dl->AddCircleFilled(ImVec2(c.x + 3.f, c.y + 4.f), 2.6f, col);
+        break;
+    case IC_FARM:
+        dl->AddCircle(c, 8.f, col, 24, t);
+        dl->AddLine(ImVec2(c.x, c.y - 4.f), ImVec2(c.x, c.y + 4.f), col, t);
+        dl->AddLine(ImVec2(c.x - 3.f, c.y), ImVec2(c.x + 3.f, c.y), col, t);
+        break;
+    case IC_STATE:
+    {
+        const ImVec2 pts[6] = {{c.x, c.y - 9.f}, {c.x + 8.f, c.y - 5.5f}, {c.x + 7.f, c.y + 3.f},
+                               {c.x, c.y + 9.f}, {c.x - 7.f, c.y + 3.f}, {c.x - 8.f, c.y - 5.5f}};
+        dl->AddPolyline(pts, 6, col, ImDrawFlags_Closed, t);
+        break;
+    }
+    case IC_TERMINAL:
+        dl->AddLine(ImVec2(c.x - 8.f, c.y - 5.f), ImVec2(c.x - 3.f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x - 3.f, c.y), ImVec2(c.x - 8.f, c.y + 5.f), col, t);
+        dl->AddLine(ImVec2(c.x, c.y + 5.f), ImVec2(c.x + 8.f, c.y + 5.f), col, t);
+        break;
+    case IC_CODE:
+        dl->AddLine(ImVec2(c.x - 3.f, c.y - 6.f), ImVec2(c.x - 8.f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x - 8.f, c.y), ImVec2(c.x - 3.f, c.y + 6.f), col, t);
+        dl->AddLine(ImVec2(c.x + 3.f, c.y - 6.f), ImVec2(c.x + 8.f, c.y), col, t);
+        dl->AddLine(ImVec2(c.x + 8.f, c.y), ImVec2(c.x + 3.f, c.y + 6.f), col, t);
+        break;
+    case IC_KEY:
+        dl->AddRect(ImVec2(c.x - 10.f, c.y - 6.f), ImVec2(c.x + 10.f, c.y + 6.f), col, 2.f, 0, t);
+        dl->AddCircleFilled(ImVec2(c.x - 5.f, c.y - 1.5f), 1.2f, col);
+        dl->AddCircleFilled(ImVec2(c.x, c.y - 1.5f), 1.2f, col);
+        dl->AddCircleFilled(ImVec2(c.x + 5.f, c.y - 1.5f), 1.2f, col);
+        dl->AddLine(ImVec2(c.x - 5.f, c.y + 2.5f), ImVec2(c.x + 5.f, c.y + 2.5f), col, t);
+        break;
+    case IC_GEAR:
+        dl->AddCircle(c, 5.f, col, 20, t);
+        for (int i = 0; i < 8; ++i)
+        {
+            const float a = i * 0.785398f;
+            dl->AddLine(ImVec2(c.x + cosf(a) * 6.5f, c.y + sinf(a) * 6.5f), ImVec2(c.x + cosf(a) * 9.5f, c.y + sinf(a) * 9.5f), col, t);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static bool RowBegin(const char* label, const char* desc, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = g_rowW;
+    ImGui::PushID(label);
+    ImGui::InvisibleButton("##row", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool clicked = ImGui::IsItemClicked();
+    if (!g_cardFirst)
+        dl->AddLine(ImVec2(p.x, p.y), ImVec2(p.x + w, p.y), g_th.rowLine, 1.f);
+    g_cardFirst = false;
+    if (hovered)
+        dl->AddRectFilled(ImVec2(p.x - 8.f, p.y + 1.f), ImVec2(p.x + w + 8.f, p.y + h - 1.f), g_th.navHover, 8.f);
+    if (desc)
+    {
+        const float ty = p.y + (h - 42.f) * 0.5f;
+        dl->AddText(g_fontBold, 16.5f, ImVec2(p.x + 2.f, ty), g_th.text, label);
+        dl->AddText(g_fontSmall, 13.5f, ImVec2(p.x + 2.f, ty + 22.f), g_th.dim, desc);
+    }
+    else
+    {
+        dl->AddText(g_fontBold, 16.5f, ImVec2(p.x + 2.f, p.y + (h - 21.f) * 0.5f), g_th.text, label);
+    }
+    g_rowX = p.x + w;
+    g_rowY = p.y;
+    g_rowH = h;
+    g_rowNext = ImVec2(p.x, p.y + h);
+    return clicked;
+}
+
+static void RowPlace(float w, float h)
+{
+    ImGui::SetCursorScreenPos(ImVec2(g_rowX - w, g_rowY + (g_rowH - h) * 0.5f));
+}
+
+static void RowEnd()
+{
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(g_rowNext);
+}
+
+static bool ToggleSwitch(const char* id, bool* v, float w = 44.f, float h = 24.f)
+{
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool clicked = ImGui::IsItemClicked();
+    if (clicked)
+        *v = !*v;
+    const ImGuiID uid = ImGui::GetID(id);
+    float& a = g_anim[uid];
+    const float target = *v ? 1.f : 0.f;
+    const float dt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
+    a += (target - a) * std::min(1.f, dt * 20.f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 track = MixCol(g_th.toggleOff, g_th.accent, a);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), track, h * 0.5f);
+    const float r = h * 0.5f - 3.f;
+    const float kx = p.x + h * 0.5f + (w - h) * a;
+    dl->AddCircleFilled(ImVec2(kx, p.y + h * 0.5f), r, MixCol(g_th.knobOff, g_th.knobOn, a));
+    return clicked;
+}
+
+static void ToggleRow(const char* label, const char* desc, bool* v)
+{
+    const float h = desc ? 58.f : 44.f;
+    const bool clicked = RowBegin(label, desc, h);
+    RowPlace(44.f, 24.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+    const bool tg = ToggleSwitch("##tg", v);
+    ImGui::PopStyleVar();
+    if (!tg && clicked)
+        *v = !*v;
+    RowEnd();
+}
+
+static void SliderRow(const char* label, const char* desc, float* v, float mn, float mx, const char* fmt = "%.1f")
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const float sw = 210.f;
+    RowPlace(sw, 24.f);
+    ImGui::SetNextItemWidth(sw);
+    ImGui::SliderFloat("##s", v, mn, mx, fmt, ImGuiSliderFlags_AlwaysClamp);
+    RowEnd();
+}
+
+static void IntSliderRow(const char* label, const char* desc, int* v, int mn, int mx)
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const float sw = 210.f;
+    RowPlace(sw, 24.f);
+    ImGui::SetNextItemWidth(sw);
+    ImGui::SliderInt("##s", v, mn, mx, "%d", ImGuiSliderFlags_AlwaysClamp);
+    RowEnd();
+}
+
+static void ComboRow(const char* label, const char* desc, int* v, const char* items)
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const float sw = 210.f;
+    RowPlace(sw, 26.f);
+    ImGui::SetNextItemWidth(sw);
+    ImGui::Combo("##c", v, items);
+    RowEnd();
+}
+
+static void TextInputRow(const char* label, const char* desc, char* buf, size_t n, bool* changed)
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const float sw = 230.f;
+    RowPlace(sw, 26.f);
+    ImGui::SetNextItemWidth(sw);
+    if (ImGui::InputText("##t", buf, n))
+        *changed = true;
+    RowEnd();
+}
+
+static void IntInputRow(const char* label, const char* desc, int* v)
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const float sw = 120.f;
+    RowPlace(sw, 26.f);
+    ImGui::SetNextItemWidth(sw);
+    ImGui::InputInt("##i", v);
+    RowEnd();
+}
+
+static bool PillButton(const char* label, float w = 0.f)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.f, 6.f));
+    ImGui::PushStyleColor(ImGuiCol_Button, g_th.pillBg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g_th.pillHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, g_th.pillActive);
+    const bool r = ImGui::Button(label, ImVec2(w, 30.f));
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(2);
+    return r;
+}
+
+static bool ActionRow(const char* label, const char* desc, const char* btnLabel)
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const ImVec2 ts = ImGui::CalcTextSize(btnLabel);
+    const float bw = ts.x + 30.f;
+    RowPlace(bw, 30.f);
+    const bool r = PillButton(btnLabel, bw);
+    RowEnd();
+    return r;
+}
+
+struct CardScope
+{
+    ImVec2 start;
+    float w;
+    float bodyY;
+};
+
+static CardScope CardBegin(const char* title, const char* desc)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x;
+    dl->ChannelsSplit(2);
+    dl->ChannelsSetCurrent(1);
+    dl->AddText(g_fontBold, 17.5f, ImVec2(p.x + 22.f, p.y + 18.f), g_th.text, title);
+    float y = p.y + 18.f + 25.f;
+    if (desc)
+    {
+        dl->AddText(g_fontSmall, 13.5f, ImVec2(p.x + 22.f, y), g_th.dim, desc);
+        y += 21.f;
+    }
+    y += 10.f;
+    dl->AddLine(ImVec2(p.x + 22.f, y), ImVec2(p.x + w - 22.f, y), g_th.rowLine, 1.f);
+    y += 8.f;
+    ImGui::SetCursorScreenPos(ImVec2(p.x + 22.f, y));
+    ImGui::BeginGroup();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 0));
+    g_rowW = w - 44.f;
+    g_cardFirst = true;
+    return {p, w, y};
+}
+
+static void CardEnd(CardScope cs)
+{
+    ImGui::PopStyleVar();
+    ImGui::EndGroup();
+    const ImVec2 sz = ImGui::GetItemRectSize();
+    const float totalH = (cs.bodyY - cs.start.y) + sz.y + 16.f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->ChannelsSetCurrent(0);
+    dl->AddRectFilled(cs.start, ImVec2(cs.start.x + cs.w, cs.start.y + totalH), g_th.cardBg, 14.f);
+    dl->AddRect(cs.start, ImVec2(cs.start.x + cs.w, cs.start.y + totalH), g_th.cardBorder, 14.f, 0, 1.f);
+    dl->ChannelsMerge();
+    ImGui::SetCursorScreenPos(cs.start);
+    ImGui::Dummy(ImVec2(cs.w, totalH));
+    ImGui::Dummy(ImVec2(1.f, 14.f));
+}
+
+static void CardNote(const char* text)
+{
+    RowBegin("##note", nullptr, 40.f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    (void)p;
+    dl->AddText(g_fontSmall, 13.5f, ImVec2(g_rowX - g_rowW + 2.f, g_rowY + 12.f), g_th.dim, text);
+    RowEnd();
+}
+
+static void InfoRow(const char* label, const char* desc, const char* value)
+{
+    const float h = desc ? 58.f : 44.f;
+    RowBegin(label, desc, h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 ts = g_fontBold->CalcTextSizeA(15.5f, 1e30f, 0.f, value);
+    dl->AddText(g_fontBold, 15.5f, ImVec2(g_rowX - ts.x, g_rowY + (h - 21.f) * 0.5f), g_th.text, value);
+    RowEnd();
 }
 
 struct Toast
@@ -2132,29 +2611,6 @@ static const char* VkName(int vk)
 }
 
 int* g_captureTarget = nullptr;
-
-static void KeyBindRow(const char* label, int& vk)
-{
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(220.f);
-    const bool capturing = g_captureTarget == &vk;
-    char btn[96];
-    if (capturing)
-        std::snprintf(btn, sizeof(btn), "press a key...##%s", label);
-    else
-        std::snprintf(btn, sizeof(btn), "%s##%s", VkName(vk), label);
-    if (ImGui::Button(btn, ImVec2(170.f, 0.f)))
-        g_captureTarget = capturing ? nullptr : &vk;
-    ImGui::SameLine();
-    char clr[96];
-    std::snprintf(clr, sizeof(clr), "clear##%s", label);
-    if (ImGui::SmallButton(clr))
-    {
-        vk = 0;
-        if (g_captureTarget == &vk)
-            g_captureTarget = nullptr;
-    }
-}
 
 static void DrawToasts()
 {
@@ -2565,340 +3021,466 @@ static void DrawESP(const GameState& g)
     }
 }
 
+static void KeyRow(const char* label, const char* desc, int& vk)
+{
+    const float h = desc ? 58.f : 46.f;
+    RowBegin(label, desc, h);
+    const bool capturing = g_captureTarget == &vk;
+    const char* name = capturing ? "press a key..." : VkName(vk);
+    const ImVec2 ts = ImGui::CalcTextSize(name);
+    const float bw = std::max(132.f, ts.x + 30.f);
+    RowPlace(bw, 30.f);
+    char id[160];
+    std::snprintf(id, sizeof(id), "%s##key", name);
+    if (PillButton(id, bw))
+        g_captureTarget = capturing ? nullptr : &vk;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+    {
+        vk = 0;
+        if (g_captureTarget == &vk)
+            g_captureTarget = nullptr;
+    }
+    RowEnd();
+}
+
+static void CloseMenuUi()
+{
+    g_menuOpen.store(false);
+    SaveConfig();
+    if (g_overlayHwnd)
+        SetClickThrough(g_overlayHwnd, true);
+    if (g_robloxHwnd && IsWindow(g_robloxHwnd))
+        SetForegroundWindow(g_robloxHwnd);
+}
+
+static void PageHeader(const char* title, const char* sub)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    dl->AddText(g_fontTitle, 26.f, p, g_th.text, title);
+    dl->AddText(g_fontSmall, 14.f, ImVec2(p.x + 1.f, p.y + 37.f), g_th.dim, sub);
+    ImGui::Dummy(ImVec2(1.f, 70.f));
+}
+
 static void DrawMenu()
 {
     if (!g_menuOpen.load())
         return;
-    ImGui::SetNextWindowSize(ImVec2(720, 660), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Forma External", nullptr, ImGuiWindowFlags_NoCollapse);
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowSize(ImVec2(960.f, 640.f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16.f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(g_th.windowBg));
+    ImGui::Begin("##forma", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const ImVec2 wp = ImGui::GetWindowPos();
+    const ImVec2 ws = ImGui::GetWindowSize();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float headerH = 64.f, footerH = 56.f, sideW = 212.f;
+    const float bodyH = ws.y - headerH - footerH;
+
+    // ---- title bar ----
+    ImGui::SetCursorPos(ImVec2(0, 0));
+    ImGui::InvisibleButton("##titlebar", ImVec2(ws.x, headerH));
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+        ImGui::SetWindowPos(ImVec2(wp.x + io.MouseDelta.x, wp.y + io.MouseDelta.y));
+    const float midY = wp.y + headerH * 0.5f;
+    const ImVec2 brandP(wp.x + 28.f, midY);
+    dl->AddRectFilled(ImVec2(brandP.x - 14.f, brandP.y - 14.f), ImVec2(brandP.x + 14.f, brandP.y + 14.f), g_th.accent, 8.f);
+    dl->AddText(g_fontBrand, 18.f, ImVec2(brandP.x - 5.f, brandP.y - 12.f), g_th.windowBg, "F");
+    SpacedText(dl, g_fontBrand, 15.5f, ImVec2(brandP.x + 24.f, brandP.y - 11.f), g_th.text, "FORMA", 2.6f);
     {
         const bool attached = g_attached.load();
-        const ImVec4 dot = attached ? ImVec4(0.24f, 0.78f, 0.42f, 1.f) : ImVec4(0.95f, 0.45f, 0.35f, 1.f);
-        ImGui::TextColored(dot, "%s", attached ? "attached" : "waiting");
-        ImGui::SameLine();
-        if (attached)
-            ImGui::Text("| pid %lu | %.0f FPS | %zu players | place %llu", static_cast<unsigned long>(g_attachedPid.load()),
-                        g_fps.load(), g_game.entities.size(), static_cast<unsigned long long>(g_game.placeId));
-        else
-            ImGui::Text("| %s | %.0f FPS", g_status.c_str(), g_fps.load());
+        const char* stTxt = attached ? "Attached" : "Waiting";
+        const float stW = g_fontSmall->CalcTextSizeA(13.5f, 1e30f, 0.f, stTxt).x;
+        const float stX = wp.x + ws.x - 104.f - stW;
+        dl->AddCircleFilled(ImVec2(stX - 13.f, midY), 4.f, attached ? g_th.okDot : g_th.warnDot);
+        dl->AddText(g_fontSmall, 13.5f, ImVec2(stX, midY - 9.f), g_th.dim, stTxt);
+        ImGui::SetCursorPos(ImVec2(ws.x - 46.f, headerH * 0.5f - 16.f));
+        ImGui::InvisibleButton("##close", ImVec2(32.f, 32.f));
+        const bool ch = ImGui::IsItemHovered();
+        const ImVec2 ca = ImGui::GetItemRectMin(), cb = ImGui::GetItemRectMax();
+        if (ch)
+            dl->AddRectFilled(ca, cb, g_th.navActive, 8.f);
+        const ImVec2 cc((ca.x + cb.x) * 0.5f, (ca.y + cb.y) * 0.5f);
+        dl->AddLine(ImVec2(cc.x - 5.f, cc.y - 5.f), ImVec2(cc.x + 5.f, cc.y + 5.f), g_th.text, 1.8f);
+        dl->AddLine(ImVec2(cc.x + 5.f, cc.y - 5.f), ImVec2(cc.x - 5.f, cc.y + 5.f), g_th.text, 1.8f);
+        if (ImGui::IsItemClicked())
+            CloseMenuUi();
     }
-    ImGui::Separator();
-    if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyScroll))
+    dl->AddLine(ImVec2(wp.x, wp.y + headerH), ImVec2(wp.x + ws.x, wp.y + headerH), g_th.headerLine, 1.f);
+
+    // ---- sidebar ----
+    ImGui::SetCursorPos(ImVec2(0, headerH));
+    ImGui::BeginChild("##side", ImVec2(sideW, bodyH), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     {
-        if (ImGui::BeginTabItem("Home"))
+        ImDrawList* sdl = ImGui::GetWindowDrawList();
+        const ImVec2 sp = ImGui::GetWindowPos();
+        sdl->AddRectFilled(sp, ImVec2(sp.x + sideW, sp.y + bodyH), g_th.sideBg);
+        sdl->AddLine(ImVec2(sp.x + sideW - 1.f, sp.y), ImVec2(sp.x + sideW - 1.f, sp.y + bodyH), g_th.headerLine, 1.f);
+        static const char* kNav[] = {"Home", "Aimbot", "Visuals", "Movement", "Automation", "Farming", "State", "Scripts", "Dev", "Keybinds", "Settings"};
+        static const int kNavIcon[] = {IC_HOME, IC_AIM, IC_EYE, IC_MOVE, IC_AUTO, IC_FARM, IC_STATE, IC_TERMINAL, IC_CODE, IC_KEY, IC_GEAR};
+        float ny = 8.f;
+        for (int i = 0; i < 11; ++i)
         {
-            ImGui::TextWrapped("%s toggles this menu, %s unloads. Settings save when the menu closes.", VkName(g_settings.menuKey), VkName(g_settings.unloadKey));
-            ImGui::Separator();
-            if (ImGui::BeginTable("homeQuick", 2, ImGuiTableFlags_SizingStretchSame))
+            ImGui::SetCursorPos(ImVec2(12.f, ny));
+            ImGui::PushID(i);
+            const bool clicked = ImGui::InvisibleButton("##nav", ImVec2(sideW - 24.f, 40.f));
+            const bool hovered = ImGui::IsItemHovered();
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const bool active = g_page == i;
+            if (active)
+                sdl->AddRectFilled(a, b, g_th.navActive, 10.f);
+            else if (hovered)
+                sdl->AddRectFilled(a, b, g_th.navHover, 10.f);
+            if (active)
+                sdl->AddRectFilled(ImVec2(sp.x + 4.f, a.y + 11.f), ImVec2(sp.x + 7.f, b.y - 11.f), g_th.navAccent, 1.5f);
+            const ImU32 ic = active ? g_th.text : g_th.dim;
+            DrawIcon(sdl, kNavIcon[i], ImVec2(a.x + 26.f, a.y + 20.f), ic);
+            sdl->AddText(g_fontBold, 16.f, ImVec2(a.x + 50.f, a.y + 9.f), active ? g_th.text : g_th.dim, kNav[i]);
+            if (clicked)
+                g_page = i;
+            ImGui::PopID();
+            ny += 42.f;
+        }
+    }
+    ImGui::EndChild();
+
+    // ---- content ----
+    ImGui::SetCursorPos(ImVec2(sideW, headerH));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(30.f, 24.f));
+    ImGui::BeginChild("##content", ImVec2(ws.x - sideW, bodyH), false);
+    ImGui::PopStyleVar();
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, g_th.textV);
+        if (g_page == 0)
+        {
+            PageHeader("Home", "Quick controls and session status");
+            CardScope c = CardBegin("Quick toggles", "Most used switches in one place");
+            ToggleRow("ESP", "Player boxes, names and health bars", &g_settings.esp);
+            ToggleRow("Aimbot", "Hold X2 to lock onto the nearest target", &g_settings.aimbot);
+            ToggleRow("Triggerbot", "Hold X1 to fire when a target is under the crosshair", &g_settings.triggerbot);
+            ToggleRow("Silent aim", "Lua aim assist through the module", &g_settings.silentAim);
+            ToggleRow("Kill aura", "Damage players within range", &g_settings.killAura);
+            ToggleRow("Auto farm", "Collect and repeat nearby objectives", &g_settings.autoFarm);
+            ToggleRow("Fly", "WASD to move, Space and Shift for up and down", &g_settings.fly);
+            ToggleRow("Noclip", "Walk through walls and parts", &g_settings.noclip);
+            ToggleRow("Anti-AFK", "Keep the session alive while idle", &g_settings.antiAfk);
+            ToggleRow("God mode", "Lua health lock through the module", &g_settings.godMode);
+            ToggleRow("Remote spy", "Log remote calls in the Dev tab", &g_settings.remoteSpy);
+            ToggleRow("Stream proof", "Hide the overlay from screen capture", &g_settings.streamProof);
+            CardEnd(c);
+
+            CardScope c2 = CardBegin("Session", "Attached client and local player");
             {
-                ImGui::TableNextColumn();
-                ImGui::Checkbox("ESP", &g_settings.esp);
-                ImGui::Checkbox("Aimbot (hold)", &g_settings.aimbot);
-                ImGui::Checkbox("Triggerbot (hold)", &g_settings.triggerbot);
-                ImGui::Checkbox("Silent aim (Lua)", &g_settings.silentAim);
-                ImGui::Checkbox("Kill aura (Lua)", &g_settings.killAura);
-                ImGui::Checkbox("Auto farm (Lua)", &g_settings.autoFarm);
-                ImGui::TableNextColumn();
-                ImGui::Checkbox("Fly", &g_settings.fly);
-                ImGui::Checkbox("Noclip", &g_settings.noclip);
-                ImGui::Checkbox("Anti-AFK", &g_settings.antiAfk);
-                ImGui::Checkbox("God mode (Lua)", &g_settings.godMode);
-                ImGui::Checkbox("Remote spy (Lua)", &g_settings.remoteSpy);
-                ImGui::Checkbox("Stream proof", &g_settings.streamProof);
-                ImGui::EndTable();
+                char pidBuf[32]{};
+                std::snprintf(pidBuf, sizeof(pidBuf), "%lu", static_cast<unsigned long>(g_attachedPid.load()));
+                char fpsBuf[32]{};
+                std::snprintf(fpsBuf, sizeof(fpsBuf), "%.0f FPS", g_fps.load());
+                InfoRow("Process", "Attached Roblox client", g_attached.load() ? pidBuf : "not attached");
+                InfoRow("Frame rate", "Overlay render rate", fpsBuf);
+                std::string pname = "-", pp = "-", ph = "-";
+                {
+                    std::lock_guard<std::mutex> lock(g_gameMutex);
+                    if (g_game.valid)
+                    {
+                        pname = g_game.local.name;
+                        char b[64];
+                        std::snprintf(b, sizeof(b), "%.1f, %.1f, %.1f", g_game.local.pos.x, g_game.local.pos.y, g_game.local.pos.z);
+                        pp = b;
+                        std::snprintf(b, sizeof(b), "%.0f / %.0f", g_game.local.health, g_game.local.maxHealth);
+                        ph = b;
+                    }
+                }
+                InfoRow("Local player", "Display name in the game", pname.c_str());
+                InfoRow("Position", "World coordinates", pp.c_str());
+                InfoRow("Health", "Current and maximum", ph.c_str());
             }
-            ImGui::Separator();
-            ImGui::Checkbox("Dark theme", &g_settings.darkTheme);
-            ImGui::SameLine();
-            ImGui::Checkbox("Hide when Roblox unfocused", &g_settings.hideUnfocused);
-            ImGui::SameLine();
-            ImGui::Checkbox("Notifications", &g_settings.showNotifications);
-            ImGui::Separator();
-            {
-                std::lock_guard<std::mutex> lock(g_gameMutex);
-                ImGui::Text("Local: %s   pos %.1f, %.1f, %.1f", g_game.local.name.c_str(), g_game.local.pos.x,
-                            g_game.local.pos.y, g_game.local.pos.z);
-                ImGui::Text("Health %.0f / %.0f   Armor %.0f", g_game.local.health, g_game.local.maxHealth,
-                            g_game.local.armor);
-            }
-            if (ImGui::Button("Copy position"))
+            if (ActionRow("Copy position", "Put the local position on the clipboard", "Copy"))
             {
                 std::lock_guard<std::mutex> lock(g_gameMutex);
                 if (g_game.valid)
                 {
                     char buf[128];
-                    std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", g_game.local.pos.x, g_game.local.pos.y,
-                                  g_game.local.pos.z);
+                    std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", g_game.local.pos.x, g_game.local.pos.y, g_game.local.pos.z);
                     g_rt.scriptResult = buf;
                     Notify(std::string("Position copied: ") + buf);
                 }
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Rejoin"))
+            if (ActionRow("Rejoin", "Reconnect to the same server", "Rejoin"))
                 g_rt.pendingAction = "rejoin";
-            ImGui::SameLine();
-            if (ImGui::Button("Unload"))
+            if (ActionRow("Unload", "Close the overlay and exit", "Unload"))
                 g_running.store(false);
-            ImGui::SameLine();
-            ImGui::TextDisabled("v%s", kVersion);
-            ImGui::EndTabItem();
+            CardEnd(c2);
         }
-        if (ImGui::BeginTabItem("Visuals"))
+        else if (g_page == 1)
         {
-            ImGui::Checkbox("ESP", &g_settings.esp);
-            ImGui::Checkbox("Boxes", &g_settings.espBoxes);
-            ImGui::Checkbox("Corner boxes", &g_settings.espCornerBox);
-            ImGui::Checkbox("Box fill", &g_settings.espBoxFill);
-            ImGui::Checkbox("Snaplines", &g_settings.espSnaplines);
-            ImGui::Checkbox("Highlight aim target", &g_settings.espTargetHighlight);
-            ImGui::Checkbox("Aimbot FOV circle", &g_settings.showFovCircle);
-            ImGui::Checkbox("Crosshair", &g_settings.showCrosshair);
-            ImGui::Checkbox("Watermark", &g_settings.showWatermark);
-            ImGui::Checkbox("Names", &g_settings.espNames);
-            ImGui::Checkbox("Health bars", &g_settings.espHealth);
-            ImGui::Checkbox("Armor bars", &g_settings.espArmor);
-            ImGui::Checkbox("Distance", &g_settings.espDistance);
-            ImGui::Checkbox("Team colors", &g_settings.espTeamColor);
-            ImGui::Checkbox("Skeleton", &g_settings.espSkeleton);
-            ImGui::Checkbox("Head dot", &g_settings.espHeadDot);
-            ImGui::Checkbox("Offscreen arrows", &g_settings.espOffscreen);
-            ImGui::Checkbox("Radar", &g_settings.espRadar);
-            ImGui::Checkbox("Player tracker", &g_settings.espTracker);
-            ImGui::Checkbox("Waypoints", &g_settings.espWaypoints);
-            ImGui::Checkbox("Fullbright", &g_settings.espFullbright);
-            ImGui::Checkbox("No fog", &g_settings.espNoFog);
-            ImGui::Checkbox("No flash / smoke", &g_settings.espNoFlash);
-            ImGui::Checkbox("Full map reveal", &g_settings.espMapReveal);
-            ImGui::Checkbox("FOV changer", &g_settings.espFovChanger);
-            ImGui::SliderFloat("FOV", &g_settings.espFovValue, 30.f, 140.f);
-            ImGui::Checkbox("Camera zoom unlock", &g_settings.espZoomUnlock);
-            ImGui::SliderFloat("Max zoom", &g_settings.espZoomValue, 100.f, 5000.f);
-            ImGui::Checkbox("Third person unlock", &g_settings.espThirdPerson);
-            ImGui::Checkbox("Freecam", &g_settings.espFreecam);
-            ImGui::SliderFloat("Freecam speed", &g_settings.espFreecamSpeed, 10.f, 300.f);
-            ImGui::Checkbox("X-ray", &g_settings.espXray);
-            ImGui::Checkbox("Chams", &g_settings.espChams);
-            ImGui::Checkbox("Sound ESP", &g_settings.espSoundEsp);
-            ImGui::Checkbox("Footstep ESP", &g_settings.espFootstepEsp);
-            ImGui::Checkbox("Projectile ESP", &g_settings.espProjectileEsp);
-            ImGui::Checkbox("Dropped item ESP", &g_settings.espItemEsp);
-            ImGui::Checkbox("NPC ESP", &g_settings.espNpcEsp);
-            ImGui::Checkbox("Boss ESP / timer", &g_settings.espBossEsp);
-            ImGui::Checkbox("Spectate player", &g_settings.espSpectate);
-            ImGui::SliderInt("Spectate index", &g_settings.spectateIndex, 0, 32);
-            ImGui::SliderFloat("Max ESP distance", &g_settings.espMaxDistance, 100.f, 10000.f);
-            ImGui::EndTabItem();
+            PageHeader("Aimbot", "Aim, trigger and combat helpers");
+            CardScope c = CardBegin("Aim", "Target selection and movement");
+            ToggleRow("Aimbot", "Hold X2 to aim at the selected bone", &g_settings.aimbot);
+            ToggleRow("Sticky aim", "Keep the current target until it leaves FOV", &g_settings.aimbotSticky);
+            ToggleRow("Team check", "Skip players on your own team", &g_settings.aimbotTeamCheck);
+            ToggleRow("Visibility check", "Only target players you can see", &g_settings.aimbotVisibility);
+            ToggleRow("Prediction", "Lead moving targets", &g_settings.aimbotPrediction);
+            SliderRow("Prediction factor", "How far ahead to lead the target", &g_settings.aimbotPredictionFactor, 0.f, 3.f, "%.2f");
+            ToggleRow("Projectile aim", "Compensate for projectile travel", &g_settings.projectileAim);
+            SliderRow("Projectile speed", "Speed used for the lead calculation", &g_settings.projectileSpeed, 50.f, 2000.f, "%.0f");
+            SliderRow("Aimbot FOV", "Radius in pixels around the crosshair", &g_settings.aimbotFov, 10.f, 600.f, "%.0f");
+            SliderRow("Smoothing", "Higher is slower and smoother", &g_settings.aimbotSmoothing, 1.f, 30.f, "%.1f");
+            ComboRow("Bone", "Body part the aimbot locks onto", &g_settings.aimbotBone, "Head\0Torso\0");
+            CardEnd(c);
+            CardScope c2 = CardBegin("Assist", "Soft aim and triggerbot");
+            ToggleRow("Aim assist", "Hold LMB for a gentle pull toward the target", &g_settings.aimAssist);
+            SliderRow("Aim assist strength", "How hard the assist pulls", &g_settings.aimAssistStrength, 0.05f, 1.f, "%.2f");
+            ToggleRow("Triggerbot", "Hold X1 to fire when a target is under the crosshair", &g_settings.triggerbot);
+            SliderRow("Trigger delay", "Milliseconds before the shot fires", &g_settings.triggerbotDelay, 0.f, 500.f, "%.0f ms");
+            ToggleRow("Rapid fire", "Hold X2 to repeat clicks", &g_settings.rapidFire);
+            SliderRow("Rapid fire delay", "Milliseconds between clicks", &g_settings.rapidFireDelay, 10.f, 500.f, "%.0f ms");
+            CardEnd(c2);
+            CardScope c3 = CardBegin("Lua combat", "Sent through the Forma module bridge");
+            ToggleRow("Silent aim", "Redirect shots toward the nearest target", &g_settings.silentAim);
+            SliderRow("Silent range", "Maximum target distance", &g_settings.silentRange, 50.f, 2000.f, "%.0f");
+            ToggleRow("Hitbox expander", "Enlarge enemy hitboxes", &g_settings.hitboxExpander);
+            SliderRow("Hitbox size", "Multiplier applied to the hitbox", &g_settings.hitboxSize, 2.f, 40.f, "%.0f");
+            ToggleRow("Melee reach", "Extend melee range", &g_settings.meleeReach);
+            SliderRow("Melee reach size", "Extended reach value", &g_settings.meleeReachValue, 5.f, 80.f, "%.0f");
+            ToggleRow("Kill aura", "Damage players within range", &g_settings.killAura);
+            SliderRow("Kill aura range", "Radius around the local player", &g_settings.killAuraRange, 5.f, 80.f, "%.0f");
+            ToggleRow("Auto block", "Hold F to block incoming attacks", &g_settings.autoBlock);
+            ToggleRow("Auto parry", "Tap F when an attack lands", &g_settings.autoParry);
+            ToggleRow("Auto dodge", "Tap Space when an attack lands", &g_settings.autoDodge);
+            ToggleRow("No recoil", "Remove weapon recoil", &g_settings.noRecoil);
+            ToggleRow("Auto equip best", "Equip the strongest tool in the inventory", &g_settings.autoEquipBest);
+            ToggleRow("Auto reload", "Reload when the magazine is low", &g_settings.autoReload);
+            ToggleRow("Auto heal", "Use healing items at low health", &g_settings.autoHeal);
+            ToggleRow("Auto potion", "Drink a potion under the threshold", &g_settings.autoPotion);
+            IntInputRow("Potion key VK", "Virtual key code used for potions", &g_settings.autoPotionVk);
+            SliderRow("Potion threshold", "Health percent that triggers a potion", &g_settings.autoPotionThreshold, 5.f, 95.f, "%.0f%%");
+            ToggleRow("Instant respawn", "Respawn without the delay", &g_settings.instantRespawn);
+            CardEnd(c3);
         }
-        if (ImGui::BeginTabItem("Combat"))
+        else if (g_page == 2)
         {
-            ImGui::Checkbox("Aimbot (hold X2)", &g_settings.aimbot);
-            ImGui::Checkbox("Sticky aim", &g_settings.aimbotSticky);
-            ImGui::Checkbox("Team check", &g_settings.aimbotTeamCheck);
-            ImGui::Checkbox("Visibility check", &g_settings.aimbotVisibility);
-            ImGui::Checkbox("Prediction", &g_settings.aimbotPrediction);
-            ImGui::SliderFloat("Prediction factor", &g_settings.aimbotPredictionFactor, 0.f, 3.f);
-            ImGui::Checkbox("Projectile aim", &g_settings.projectileAim);
-            ImGui::SliderFloat("Projectile speed", &g_settings.projectileSpeed, 50.f, 2000.f);
-            ImGui::SliderFloat("Aimbot FOV", &g_settings.aimbotFov, 10.f, 600.f);
-            ImGui::SliderFloat("Smoothing", &g_settings.aimbotSmoothing, 1.f, 30.f);
-            ImGui::Combo("Bone", &g_settings.aimbotBone, "Head\0Torso\0");
-            ImGui::Checkbox("Aim assist (hold LMB)", &g_settings.aimAssist);
-            ImGui::SliderFloat("Aim assist strength", &g_settings.aimAssistStrength, 0.05f, 1.f);
-            ImGui::Checkbox("Triggerbot (hold X1)", &g_settings.triggerbot);
-            ImGui::SliderFloat("Trigger delay", &g_settings.triggerbotDelay, 0.f, 500.f);
-            ImGui::Checkbox("Silent aim (Lua)", &g_settings.silentAim);
-            ImGui::SliderFloat("Silent range", &g_settings.silentRange, 50.f, 2000.f);
-            ImGui::Checkbox("Hitbox expander (Lua)", &g_settings.hitboxExpander);
-            ImGui::SliderFloat("Hitbox size", &g_settings.hitboxSize, 2.f, 40.f);
-            ImGui::Checkbox("Melee reach (Lua)", &g_settings.meleeReach);
-            ImGui::SliderFloat("Melee reach size", &g_settings.meleeReachValue, 5.f, 80.f);
-            ImGui::Checkbox("Kill aura (Lua)", &g_settings.killAura);
-            ImGui::SliderFloat("Kill aura range", &g_settings.killAuraRange, 5.f, 80.f);
-            ImGui::Checkbox("Auto block (hold F)", &g_settings.autoBlock);
-            ImGui::Checkbox("Auto parry (tap F)", &g_settings.autoParry);
-            ImGui::Checkbox("Auto dodge (tap Space)", &g_settings.autoDodge);
-            ImGui::Checkbox("No recoil (Lua)", &g_settings.noRecoil);
-            ImGui::Checkbox("Auto equip best (Lua)", &g_settings.autoEquipBest);
-            ImGui::Checkbox("Rapid fire (hold X2)", &g_settings.rapidFire);
-            ImGui::SliderFloat("Rapid fire delay", &g_settings.rapidFireDelay, 10.f, 500.f);
-            ImGui::Checkbox("Auto reload (R)", &g_settings.autoReload);
-            ImGui::Checkbox("Auto heal (Q)", &g_settings.autoHeal);
-            ImGui::Checkbox("Auto potion", &g_settings.autoPotion);
-            ImGui::InputInt("Potion key VK", &g_settings.autoPotionVk);
-            ImGui::SliderFloat("Potion threshold %", &g_settings.autoPotionThreshold, 5.f, 95.f);
-            ImGui::Checkbox("Instant respawn (R)", &g_settings.instantRespawn);
-            ImGui::EndTabItem();
+            PageHeader("Visuals", "ESP, overlays and world modifiers");
+            CardScope c = CardBegin("ESP", "Player markers drawn over the game");
+            ToggleRow("ESP", "Master switch for player markers", &g_settings.esp);
+            ToggleRow("Boxes", "Draw a box around each player", &g_settings.espBoxes);
+            ToggleRow("Corner boxes", "Bracket style boxes instead of full outlines", &g_settings.espCornerBox);
+            ToggleRow("Box fill", "Translucent fill inside the box", &g_settings.espBoxFill);
+            ToggleRow("Snaplines", "Line from the bottom of the screen to each player", &g_settings.espSnaplines);
+            ToggleRow("Highlight aim target", "Yellow bracket and arrow on the current target", &g_settings.espTargetHighlight);
+            ToggleRow("Names", "Show player names above the box", &g_settings.espNames);
+            ToggleRow("Health bars", "Vertical bar beside the box", &g_settings.espHealth);
+            ToggleRow("Armor bars", "Second bar for armor", &g_settings.espArmor);
+            ToggleRow("Distance", "Distance in meters under the box", &g_settings.espDistance);
+            ToggleRow("Team colors", "Tint markers with the player team color", &g_settings.espTeamColor);
+            ToggleRow("Skeleton", "Bone lines for each player", &g_settings.espSkeleton);
+            ToggleRow("Head dot", "Dot on the head position", &g_settings.espHeadDot);
+            ToggleRow("Offscreen arrows", "Arrow pointing to players outside the view", &g_settings.espOffscreen);
+            ToggleRow("X-ray", "Brighter markers through walls", &g_settings.espXray);
+            ToggleRow("Chams", "Highlight character parts", &g_settings.espChams);
+            SliderRow("Max ESP distance", "Players beyond this are ignored", &g_settings.espMaxDistance, 100.f, 10000.f, "%.0f");
+            CardEnd(c);
+            CardScope c2 = CardBegin("Overlay", "Screen overlays and tracking");
+            ToggleRow("Aimbot FOV circle", "Show the aimbot radius around the crosshair", &g_settings.showFovCircle);
+            ToggleRow("Crosshair", "Static crosshair at screen center", &g_settings.showCrosshair);
+            ToggleRow("Watermark", "Version, FPS, players and place", &g_settings.showWatermark);
+            ToggleRow("Radar", "Circular radar in the bottom left", &g_settings.espRadar);
+            ToggleRow("Player tracker", "List of players and distances", &g_settings.espTracker);
+            ToggleRow("Waypoints", "Mark waypoints in the world", &g_settings.espWaypoints);
+            ToggleRow("Spectate player", "Follow another player", &g_settings.espSpectate);
+            IntSliderRow("Spectate index", "Player index in the entity list", &g_settings.spectateIndex, 0, 32);
+            CardEnd(c2);
+            CardScope c3 = CardBegin("World", "Environment and camera modifiers");
+            ToggleRow("Fullbright", "Brighten the whole map", &g_settings.espFullbright);
+            ToggleRow("No fog", "Remove distance fog", &g_settings.espNoFog);
+            ToggleRow("No flash / smoke", "Remove flash and smoke effects", &g_settings.espNoFlash);
+            ToggleRow("Full map reveal", "Reveal the map and hidden markers", &g_settings.espMapReveal);
+            ToggleRow("FOV changer", "Override the camera field of view", &g_settings.espFovChanger);
+            SliderRow("FOV", "Field of view in degrees", &g_settings.espFovValue, 30.f, 140.f, "%.0f");
+            ToggleRow("Camera zoom unlock", "Remove the zoom limit", &g_settings.espZoomUnlock);
+            SliderRow("Max zoom", "Maximum zoom distance", &g_settings.espZoomValue, 100.f, 5000.f, "%.0f");
+            ToggleRow("Third person unlock", "Allow third person anywhere", &g_settings.espThirdPerson);
+            ToggleRow("Freecam", "Detached camera", &g_settings.espFreecam);
+            SliderRow("Freecam speed", "Camera movement speed", &g_settings.espFreecamSpeed, 10.f, 300.f, "%.0f");
+            CardEnd(c3);
+            CardScope c4 = CardBegin("World markers", "Items, NPCs, bosses and sounds");
+            ToggleRow("Sound ESP", "Ring markers on sound events", &g_settings.espSoundEsp);
+            ToggleRow("Footstep ESP", "Ring markers on footsteps", &g_settings.espFootstepEsp);
+            ToggleRow("Projectile ESP", "Mark incoming projectiles", &g_settings.espProjectileEsp);
+            ToggleRow("Dropped item ESP", "Mark dropped items with names", &g_settings.espItemEsp);
+            ToggleRow("NPC ESP", "Mark NPCs with health", &g_settings.espNpcEsp);
+            ToggleRow("Boss ESP / timer", "Mark bosses with a health bar", &g_settings.espBossEsp);
+            CardEnd(c4);
         }
-        if (ImGui::BeginTabItem("Movement"))
+        else if (g_page == 3)
         {
-            ImGui::Checkbox("Walkspeed", &g_settings.walkspeed);
-            ImGui::SliderFloat("Walkspeed value", &g_settings.walkspeedValue, 1.f, 500.f);
-            ImGui::Checkbox("Jump power", &g_settings.jumpPower);
-            ImGui::SliderFloat("Jump power value", &g_settings.jumpPowerValue, 1.f, 500.f);
-            ImGui::Checkbox("High jump", &g_settings.highJump);
-            ImGui::SliderFloat("High jump power", &g_settings.highJumpValue, 50.f, 1000.f);
-            ImGui::Checkbox("Moon jump (low gravity)", &g_settings.moonJump);
-            ImGui::SliderFloat("Moon gravity", &g_settings.moonJumpGravity, 1.f, 196.f);
-            ImGui::Checkbox("Infinite jump", &g_settings.infiniteJump);
-            ImGui::Checkbox("Fly (WASD + Space/Shift)", &g_settings.fly);
-            ImGui::SliderFloat("Fly speed", &g_settings.flySpeed, 5.f, 300.f);
-            ImGui::Checkbox("Noclip", &g_settings.noclip);
-            ImGui::Checkbox("Bunny hop", &g_settings.bhop);
-            ImGui::Checkbox("Ladder speed (Lua)", &g_settings.ladderSpeed);
-            ImGui::SliderFloat("Ladder speed value", &g_settings.ladderSpeedValue, 10.f, 300.f);
-            ImGui::Checkbox("Anti-fling", &g_settings.antiFling);
-            ImGui::Checkbox("Anti-ragdoll", &g_settings.antiRagdoll);
-            ImGui::Checkbox("No fall damage", &g_settings.noFallDamage);
-            ImGui::Checkbox("Gravity", &g_settings.gravity);
-            ImGui::SliderFloat("Gravity value", &g_settings.gravityValue, 10.f, 1000.f);
-            ImGui::Checkbox("Slow motion", &g_settings.slowMotion);
-            ImGui::SliderFloat("Max FPS", &g_settings.slowMotionFps, 5.f, 240.f);
-            ImGui::Checkbox("Desync / fake lag (Lua)", &g_settings.desync);
-            ImGui::SliderFloat("Desync delay (ms)", &g_settings.desyncDelay, 10.f, 1000.f);
-            ImGui::Checkbox("Anti-kick (Lua)", &g_settings.antiKick);
-            ImGui::SliderFloat("Teleport offset", &g_settings.teleportOffset, 0.f, 20.f);
-            if (ImGui::Button("Teleport to waypoint"))
+            PageHeader("Movement", "Speed, jump and flight modifiers");
+            CardScope c = CardBegin("Ground", "Walking, jumping and simulation pace");
+            ToggleRow("Walkspeed", "Override walk speed", &g_settings.walkspeed);
+            SliderRow("Walkspeed value", "Studs per second", &g_settings.walkspeedValue, 1.f, 500.f, "%.0f");
+            ToggleRow("Jump power", "Override jump power", &g_settings.jumpPower);
+            SliderRow("Jump power value", "Jump strength", &g_settings.jumpPowerValue, 1.f, 500.f, "%.0f");
+            ToggleRow("High jump", "Boosted jump for one press", &g_settings.highJump);
+            SliderRow("High jump power", "Jump strength used for high jump", &g_settings.highJumpValue, 50.f, 1000.f, "%.0f");
+            ToggleRow("Infinite jump", "Remove the jump cooldown", &g_settings.infiniteJump);
+            ToggleRow("Bunny hop", "Auto jump while moving", &g_settings.bhop);
+            ToggleRow("Ladder speed", "Faster ladder climbing", &g_settings.ladderSpeed);
+            SliderRow("Ladder speed value", "Climb speed", &g_settings.ladderSpeedValue, 10.f, 300.f, "%.0f");
+            ToggleRow("Anti-fling", "Cancel fling velocity", &g_settings.antiFling);
+            ToggleRow("Anti-ragdoll", "Ignore ragdoll states", &g_settings.antiRagdoll);
+            ToggleRow("No fall damage", "Remove fall damage", &g_settings.noFallDamage);
+            ToggleRow("Slow motion", "Cap the frame rate to slow the game", &g_settings.slowMotion);
+            SliderRow("Max FPS", "Frame cap used for slow motion", &g_settings.slowMotionFps, 5.f, 240.f, "%.0f");
+            CardEnd(c);
+            CardScope c2 = CardBegin("Air", "Flight and gravity");
+            ToggleRow("Fly", "WASD to move, Space and Shift for up and down", &g_settings.fly);
+            SliderRow("Fly speed", "Movement speed while flying", &g_settings.flySpeed, 5.f, 300.f, "%.0f");
+            ToggleRow("Moon jump", "Low gravity jumps", &g_settings.moonJump);
+            SliderRow("Moon gravity", "Gravity used for moon jump", &g_settings.moonJumpGravity, 1.f, 196.f, "%.1f");
+            ToggleRow("Gravity", "Override world gravity", &g_settings.gravity);
+            SliderRow("Gravity value", "Gravity in studs per second squared", &g_settings.gravityValue, 10.f, 1000.f, "%.0f");
+            ToggleRow("Noclip", "Walk through walls and parts", &g_settings.noclip);
+            CardEnd(c2);
+            CardScope c3 = CardBegin("Network", "Latency tricks and teleports");
+            ToggleRow("Desync / fake lag", "Delay outgoing packets", &g_settings.desync);
+            SliderRow("Desync delay", "Delay in milliseconds", &g_settings.desyncDelay, 10.f, 1000.f, "%.0f ms");
+            ToggleRow("Anti-kick", "Swallow kick requests", &g_settings.antiKick);
+            SliderRow("Teleport offset", "Vertical offset added to teleports", &g_settings.teleportOffset, 0.f, 20.f, "%.1f");
+            if (ActionRow("Teleport to waypoint", "Move to the newest waypoint", "Go"))
                 g_rt.pendingAction = "tp_waypoint";
-            ImGui::SameLine();
-            if (ImGui::Button("Teleport to player"))
+            if (ActionRow("Teleport to player", "Move to the selected player", "Go"))
                 g_rt.pendingAction = "tp_player";
-            ImGui::SameLine();
-            if (ImGui::Button("Teleport to cursor"))
+            if (ActionRow("Teleport to cursor", "Move to the cursor world position", "Go"))
                 g_rt.pendingAction = "tp_cursor";
-            ImGui::EndTabItem();
+            CardEnd(c3);
         }
-        if (ImGui::BeginTabItem("Automation"))
+        else if (g_page == 4)
         {
-            ImGui::Checkbox("Auto clicker", &g_settings.autoClicker);
-            ImGui::SliderFloat("Click delay (ms)", &g_settings.autoClickerDelay, 10.f, 2000.f);
-            ImGui::Checkbox("Anti-AFK", &g_settings.antiAfk);
-            ImGui::Checkbox("Auto press key", &g_settings.autoPressKey);
-            ImGui::InputInt("Key VK", &g_settings.autoPressVk);
-            ImGui::SliderFloat("Press delay (ms)", &g_settings.autoPressDelay, 50.f, 10000.f);
-            ImGui::Checkbox("Tool spam (1-9)", &g_settings.toolSpam);
-            ImGui::Checkbox("Spinbot", &g_settings.spinbot);
-            ImGui::SliderFloat("Spin speed", &g_settings.spinbotSpeed, 1.f, 50.f);
-            ImGui::Checkbox("Animation speed", &g_settings.animationSpeed);
-            ImGui::SliderFloat("Animation speed value", &g_settings.animationSpeedValue, 0.1f, 10.f);
-            ImGui::Checkbox("Emote spam (Lua)", &g_settings.emoteSpam);
+            PageHeader("Automation", "Clickers, macros and loops");
+            CardScope c = CardBegin("Input", "Automatic input and anti-idle");
+            ToggleRow("Auto clicker", "Repeat left clicks", &g_settings.autoClicker);
+            SliderRow("Click delay", "Milliseconds between clicks", &g_settings.autoClickerDelay, 10.f, 2000.f, "%.0f ms");
+            ToggleRow("Anti-AFK", "Keep the session alive while idle", &g_settings.antiAfk);
+            ToggleRow("Auto press key", "Press a key on a timer", &g_settings.autoPressKey);
+            IntInputRow("Key VK", "Virtual key code to press", &g_settings.autoPressVk);
+            SliderRow("Press delay", "Milliseconds between presses", &g_settings.autoPressDelay, 50.f, 10000.f, "%.0f ms");
+            ToggleRow("Tool spam", "Cycle tools 1 to 9", &g_settings.toolSpam);
+            ToggleRow("Spinbot", "Rotate the character", &g_settings.spinbot);
+            SliderRow("Spin speed", "Rotation speed", &g_settings.spinbotSpeed, 1.f, 50.f, "%.1f");
+            ToggleRow("Animation speed", "Override animation speed", &g_settings.animationSpeed);
+            SliderRow("Animation speed value", "Playback multiplier", &g_settings.animationSpeedValue, 0.1f, 10.f, "%.2f");
+            ToggleRow("Emote spam", "Repeat an emote", &g_settings.emoteSpam);
             {
                 static char emoteBuf[64]{};
                 if (emoteBuf[0] == '\0')
                     std::snprintf(emoteBuf, sizeof(emoteBuf), "%s", g_settings.emoteName.c_str());
-                if (ImGui::InputText("Emote name", emoteBuf, sizeof(emoteBuf)))
+                bool ch = false;
+                TextInputRow("Emote name", "Emote text sent through the bridge", emoteBuf, sizeof(emoteBuf), &ch);
+                if (ch)
                     g_settings.emoteName = emoteBuf;
             }
-            ImGui::Checkbox("Auto parkour (Lua)", &g_settings.autoParkour);
-            ImGui::Separator();
-            if (ImGui::Button(g_settings.macroRecording ? "Stop recording" : "Record macro"))
+            ToggleRow("Auto parkour", "Chain jumps and climbs", &g_settings.autoParkour);
+            CardEnd(c);
+            CardScope c2 = CardBegin("Macros", "Record and replay input");
+            if (ActionRow("Record macro", "Capture keys and mouse input", g_settings.macroRecording ? "Stop" : "Record"))
                 g_settings.macroRecording = !g_settings.macroRecording;
-            ImGui::SameLine();
-            if (ImGui::Button("Play macro"))
+            if (ActionRow("Play macro", "Replay the recorded events", "Play"))
             {
                 g_rt.macroIndex = 0;
                 g_settings.macroPlaying = true;
             }
-            ImGui::SameLine();
-            ImGui::Text("%zu events", g_macro.size());
-            ImGui::EndTabItem();
+            {
+                char b[32];
+                std::snprintf(b, sizeof(b), "%zu events", g_macro.size());
+                InfoRow("Recorded input", "Events stored in the current macro", b);
+            }
+            CardEnd(c2);
         }
-        if (ImGui::BeginTabItem("Farming"))
+        else if (g_page == 5)
         {
-            ImGui::Checkbox("Auto farm (Lua)", &g_settings.autoFarm);
-            ImGui::SliderFloat("Farm range", &g_settings.farmRange, 10.f, 500.f);
-            ImGui::SliderFloat("Farm speed", &g_settings.farmSpeed, 5.f, 200.f);
-            ImGui::Checkbox("Auto collect (Lua)", &g_settings.autoCollect);
-            ImGui::SliderFloat("Collect range", &g_settings.collectRange, 10.f, 500.f);
-            ImGui::Checkbox("Item magnet (Lua)", &g_settings.itemMagnet);
-            ImGui::SliderFloat("Magnet range", &g_settings.magnetRange, 5.f, 200.f);
-            ImGui::Checkbox("Auto interact / prompts (Lua)", &g_settings.autoInteract);
-            ImGui::SliderFloat("Interact range", &g_settings.interactRange, 5.f, 100.f);
-            ImGui::Checkbox("Auto quest (Lua)", &g_settings.autoQuest);
-            ImGui::Checkbox("Auto claim daily (Lua)", &g_settings.autoClaim);
-            ImGui::Checkbox("Auto buy (Lua)", &g_settings.autoBuy);
-            ImGui::Checkbox("Auto upgrade (Lua)", &g_settings.autoUpgrade);
-            ImGui::Checkbox("Auto roll (Lua)", &g_settings.autoRoll);
-            ImGui::Checkbox("Auto hatch eggs (Lua)", &g_settings.autoHatch);
-            ImGui::Checkbox("Auto rebirth (Lua)", &g_settings.autoRebirth);
-            ImGui::Checkbox("Auto sell (Lua)", &g_settings.autoSell);
-            ImGui::Checkbox("Auto trade (Lua)", &g_settings.autoTrade);
-            ImGui::Separator();
-            if (ImGui::Button("Rejoin server"))
+            PageHeader("Farming", "Collection, quests and economy helpers");
+            CardScope c = CardBegin("Farming", "Automatic collection and movement");
+            ToggleRow("Auto farm", "Collect and repeat nearby objectives", &g_settings.autoFarm);
+            SliderRow("Farm range", "Radius searched for objectives", &g_settings.farmRange, 10.f, 500.f, "%.0f");
+            SliderRow("Farm speed", "Movement speed while farming", &g_settings.farmSpeed, 5.f, 200.f, "%.0f");
+            ToggleRow("Auto collect", "Pick up nearby drops", &g_settings.autoCollect);
+            SliderRow("Collect range", "Radius for auto collect", &g_settings.collectRange, 10.f, 500.f, "%.0f");
+            ToggleRow("Item magnet", "Pull items toward the player", &g_settings.itemMagnet);
+            SliderRow("Magnet range", "Radius for the item magnet", &g_settings.magnetRange, 5.f, 200.f, "%.0f");
+            ToggleRow("Auto interact", "Trigger prompts automatically", &g_settings.autoInteract);
+            SliderRow("Interact range", "Radius for prompt interaction", &g_settings.interactRange, 5.f, 100.f, "%.0f");
+            CardEnd(c);
+            CardScope c2 = CardBegin("Economy", "Quests, upgrades and rolls");
+            ToggleRow("Auto quest", "Accept and finish quests", &g_settings.autoQuest);
+            ToggleRow("Auto claim daily", "Claim daily rewards", &g_settings.autoClaim);
+            ToggleRow("Auto buy", "Buy configured items", &g_settings.autoBuy);
+            ToggleRow("Auto upgrade", "Buy upgrades when affordable", &g_settings.autoUpgrade);
+            ToggleRow("Auto roll", "Roll gacha or rewards", &g_settings.autoRoll);
+            ToggleRow("Auto hatch eggs", "Hatch eggs automatically", &g_settings.autoHatch);
+            ToggleRow("Auto rebirth", "Rebirth when possible", &g_settings.autoRebirth);
+            ToggleRow("Auto sell", "Sell items at a vendor", &g_settings.autoSell);
+            ToggleRow("Auto trade", "Accept trade requests", &g_settings.autoTrade);
+            CardEnd(c2);
+            CardScope c3 = CardBegin("Server", "Session actions");
+            if (ActionRow("Rejoin server", "Reconnect to the same server", "Rejoin"))
                 g_rt.pendingAction = "rejoin";
-            ImGui::SameLine();
-            if (ImGui::Button("Server hop"))
+            if (ActionRow("Server hop", "Join a different server", "Hop"))
                 g_rt.pendingAction = "server_hop";
-            ImGui::EndTabItem();
+            CardEnd(c3);
         }
-        if (ImGui::BeginTabItem("State"))
+        else if (g_page == 6)
         {
-            ImGui::Checkbox("God mode (Lua)", &g_settings.godMode);
-            ImGui::Checkbox("Stat editor (Lua)", &g_settings.statEditor);
-            ImGui::SliderFloat("Stat value", &g_settings.statValue, 0.f, 10000000.f);
-            ImGui::Checkbox("Name spoof (Lua)", &g_settings.nameSpoof);
+            PageHeader("State", "Character, inventory and chat tools");
+            CardScope c = CardBegin("Character", "Appearance and stats");
+            ToggleRow("God mode", "Health lock through the module", &g_settings.godMode);
+            ToggleRow("Stat editor", "Write a stat value", &g_settings.statEditor);
+            SliderRow("Stat value", "Value written to the stat", &g_settings.statValue, 0.f, 10000000.f, "%.0f");
+            ToggleRow("Name spoof", "Display a different name", &g_settings.nameSpoof);
             {
                 static char spoofBuf[64]{};
                 if (spoofBuf[0] == '\0')
                     std::snprintf(spoofBuf, sizeof(spoofBuf), "%s", g_settings.spoofName.c_str());
-                if (ImGui::InputText("Spoof name", spoofBuf, sizeof(spoofBuf)))
+                bool ch = false;
+                TextInputRow("Spoof name", "Name shown to other players", spoofBuf, sizeof(spoofBuf), &ch);
+                if (ch)
                     g_settings.spoofName = spoofBuf;
             }
-            ImGui::Checkbox("Skin changer (Lua)", &g_settings.skinChanger);
-            ImGui::SliderInt("Skin R", &g_settings.skinR, 0, 255);
-            ImGui::SliderInt("Skin G", &g_settings.skinG, 0, 255);
-            ImGui::SliderInt("Skin B", &g_settings.skinB, 0, 255);
-            ImGui::Separator();
-            if (ImGui::Button("Dupe held tool"))
+            ToggleRow("Skin changer", "Tint character parts", &g_settings.skinChanger);
+            IntSliderRow("Skin R", "Red channel", &g_settings.skinR, 0, 255);
+            IntSliderRow("Skin G", "Green channel", &g_settings.skinG, 0, 255);
+            IntSliderRow("Skin B", "Blue channel", &g_settings.skinB, 0, 255);
+            CardEnd(c);
+            CardScope c2 = CardBegin("Inventory", "Tools and copies");
+            if (ActionRow("Dupe held tool", "Duplicate the currently held tool", "Run"))
                 g_rt.pendingAction = "dupe";
-            ImGui::SameLine();
-            if (ImGui::Button("Spawn tool copy"))
+            if (ActionRow("Spawn tool copy", "Spawn a copy of the held tool", "Run"))
                 g_rt.pendingAction = "spawn_item";
-            ImGui::Separator();
-            ImGui::Text("Chat / admin command");
+            CardEnd(c2);
+            CardScope c3 = CardBegin("Chat", "Send a message or command");
             {
                 static char chatBuf[256]{};
-                if (ImGui::InputText("Message", chatBuf, sizeof(chatBuf)))
+                bool ch = false;
+                TextInputRow("Message", "Text sent to the game chat", chatBuf, sizeof(chatBuf), &ch);
+                if (ch)
                     g_rt.chatMessage = chatBuf;
             }
-            if (ImGui::Button("Send chat"))
+            if (ActionRow("Send chat", "Send the message above", "Send"))
                 g_rt.pendingAction = "chat";
-            ImGui::EndTabItem();
+            CardEnd(c3);
         }
-        if (ImGui::BeginTabItem("Dev"))
+        else if (g_page == 7)
         {
-            ImGui::Checkbox("Remote spy (Lua)", &g_settings.remoteSpy);
-            if (ImGui::Button("Fuzz logged remotes"))
-                g_rt.pendingAction = "fuzz_remotes";
-            ImGui::SameLine();
-            if (ImGui::Button("Clear remotes"))
-                g_rt.pendingAction = "clear_remotes";
-            ImGui::SameLine();
-            if (ImGui::Button("Dump scripts"))
-                g_rt.pendingAction = "dump_scripts";
-            ImGui::SameLine();
-            if (ImGui::Button("Save instance"))
-                g_rt.pendingAction = "dump_instance";
-            ImGui::SameLine();
-            if (ImGui::Button("Grab model"))
-                g_rt.pendingAction = "grab_model";
-            ImGui::Separator();
-            ImGui::TextWrapped("%s", g_rt.bridgeStatus.c_str());
-            if (ImGui::Button("Refresh output"))
-                g_rt.lastOutput = ReadWorkspaceFile(L"remotes.txt");
-            ImGui::BeginChild("output", ImVec2(0, 180), true);
-            ImGui::TextUnformatted(g_rt.lastOutput.c_str());
-            ImGui::EndChild();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Scripts"))
-        {
-            ImGui::TextWrapped("Run Lua in the attached Roblox through the Forma module bridge.");
+            PageHeader("Scripts", "Run Lua in the attached Roblox");
+            CardScope c = CardBegin("Executor", "Sent through the Forma module bridge");
+            ToggleRow("Remote spy", "Log remote calls in the Dev tab", &g_settings.remoteSpy);
             {
                 static char scriptBuf[8192]{};
-                if (ImGui::InputTextMultiline("##script", scriptBuf, sizeof(scriptBuf), ImVec2(0, 120)))
+                if (ImGui::InputTextMultiline("##script", scriptBuf, sizeof(scriptBuf), ImVec2(g_rowW, 150.f)))
                     g_rt.scriptBox = scriptBuf;
             }
-            if (ImGui::Button("Run script"))
+            ImGui::Dummy(ImVec2(1.f, 10.f));
+            if (ActionRow("Run script", "Queue the script for execution", "Run"))
             {
                 static BridgeClient scriptBridge;
                 if (scriptBridge.discover(g_rt.bridgePid))
@@ -2915,14 +3497,11 @@ static void DrawMenu()
                     g_rt.scriptResult = "module bridge not found";
                 }
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Rejoin"))
+            if (ActionRow("Rejoin", "Reconnect to the same server", "Rejoin"))
                 g_rt.pendingAction = "rejoin";
-            ImGui::SameLine();
-            if (ImGui::Button("Server hop"))
+            if (ActionRow("Server hop", "Join a different server", "Hop"))
                 g_rt.pendingAction = "server_hop";
-            ImGui::SameLine();
-            if (ImGui::Button("Copy position"))
+            if (ActionRow("Copy position", "Put the local position on the clipboard", "Copy"))
             {
                 std::lock_guard<std::mutex> lock(g_gameMutex);
                 if (g_game.valid)
@@ -2932,66 +3511,164 @@ static void DrawMenu()
                     g_rt.scriptResult = buf;
                 }
             }
-            ImGui::TextWrapped("%s", g_rt.scriptResult.c_str());
-            ImGui::EndTabItem();
+            CardNote(g_rt.scriptResult.c_str());
+            CardEnd(c);
         }
-        if (ImGui::BeginTabItem("Keybinds"))
+        else if (g_page == 8)
         {
-            ImGui::TextWrapped("Click a bind, then press the key you want. Escape clears it. Right Ctrl toggles the menu by default.");
-            ImGui::Separator();
-            KeyBindRow("Menu toggle", g_settings.menuKey);
-            KeyBindRow("Unload", g_settings.unloadKey);
-            KeyBindRow("Aimbot (hold)", g_settings.aimbotKey);
-            KeyBindRow("Triggerbot (hold)", g_settings.triggerbotKey);
-            KeyBindRow("ESP toggle", g_settings.espKey);
-            KeyBindRow("Silent aim toggle", g_settings.silentKey);
-            KeyBindRow("Kill aura toggle", g_settings.killAuraKey);
-            KeyBindRow("Auto farm toggle", g_settings.farmKey);
-            KeyBindRow("Teleport to cursor", g_settings.teleportKey);
-            ImGui::EndTabItem();
+            PageHeader("Dev", "Bridge tools and instance dumps");
+            CardScope c = CardBegin("Bridge", "Module bridge status and actions");
+            ToggleRow("Remote spy", "Log remote calls", &g_settings.remoteSpy);
+            if (ActionRow("Fuzz logged remotes", "Send malformed arguments to logged remotes", "Fuzz"))
+                g_rt.pendingAction = "fuzz_remotes";
+            if (ActionRow("Clear remotes", "Clear the remote log", "Clear"))
+                g_rt.pendingAction = "clear_remotes";
+            if (ActionRow("Dump scripts", "Write every script to the workspace", "Dump"))
+                g_rt.pendingAction = "dump_scripts";
+            if (ActionRow("Save instance", "Save the whole DataModel", "Save"))
+                g_rt.pendingAction = "dump_instance";
+            if (ActionRow("Grab model", "Save the model under the cursor", "Grab"))
+                g_rt.pendingAction = "grab_model";
+            if (ActionRow("Refresh output", "Reload remotes.txt from the workspace", "Refresh"))
+                g_rt.lastOutput = ReadWorkspaceFile(L"remotes.txt");
+            CardNote(g_rt.bridgeStatus.c_str());
+            CardEnd(c);
+            CardScope c2 = CardBegin("Output", "Contents of remotes.txt");
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.f);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, g_th.frameBg);
+            ImGui::BeginChild("##output", ImVec2(g_rowW, 170.f), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+            ImGui::PushStyleColor(ImGuiCol_Text, g_th.dimV);
+            ImGui::TextUnformatted(g_rt.lastOutput.c_str());
+            ImGui::PopStyleColor();
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar();
+            ImGui::Dummy(ImVec2(1.f, 8.f));
+            CardEnd(c2);
         }
-        if (ImGui::BeginTabItem("Utility"))
+        else if (g_page == 9)
         {
-            ImGui::Checkbox("Show FPS", &g_settings.showFps);
-            ImGui::Checkbox("Show ping", &g_settings.showPing);
-            ImGui::Checkbox("Inventory viewer", &g_settings.showInventory);
+            PageHeader("Keybinds", "Click a bind, then press a key. Right-click clears it.");
+            CardScope c = CardBegin("Keys", "Menu and toggle binds");
+            KeyRow("Menu toggle", "Opens and closes this menu", g_settings.menuKey);
+            KeyRow("Unload", "Exits the overlay", g_settings.unloadKey);
+            KeyRow("Aimbot", "Hold to aim", g_settings.aimbotKey);
+            KeyRow("Triggerbot", "Hold to trigger", g_settings.triggerbotKey);
+            CardEnd(c);
+            CardScope c2 = CardBegin("Toggles", "Press to switch on and off");
+            KeyRow("ESP toggle", "Switch ESP on and off", g_settings.espKey);
+            KeyRow("Silent aim toggle", "Switch silent aim on and off", g_settings.silentKey);
+            KeyRow("Kill aura toggle", "Switch kill aura on and off", g_settings.killAuraKey);
+            KeyRow("Auto farm toggle", "Switch auto farm on and off", g_settings.farmKey);
+            KeyRow("Teleport to cursor", "Teleport to the cursor position", g_settings.teleportKey);
+            CardEnd(c2);
+        }
+        else
+        {
+            PageHeader("Settings", "Appearance, overlay and config");
+            CardScope c = CardBegin("Appearance", "Look and feel of the overlay");
+            ToggleRow("Dark theme", "Use the dark palette", &g_settings.darkTheme);
+            ToggleRow("Notifications", "Show toast messages for hotkey changes", &g_settings.showNotifications);
+            ToggleRow("Hide when Roblox unfocused", "Hide the overlay while another window is active", &g_settings.hideUnfocused);
+            ToggleRow("Stream proof", "Hide the overlay from screen capture", &g_settings.streamProof);
+            ToggleRow("Show FPS", "Frame rate readout in the corner", &g_settings.showFps);
+            ToggleRow("Show ping", "Ping readout in the corner", &g_settings.showPing);
+            CardEnd(c);
+            CardScope c2 = CardBegin("Inventory", "Items read from the client");
+            ToggleRow("Inventory viewer", "List items in the session card", &g_settings.showInventory);
             if (g_settings.showInventory)
             {
                 std::lock_guard<std::mutex> lock(g_gameMutex);
                 for (const std::string& item : g_game.inventory)
-                    ImGui::BulletText("%s", item.c_str());
+                    InfoRow(item.c_str(), nullptr, "");
             }
-            if (ImGui::Button("Save config"))
+            CardEnd(c2);
+            CardScope c3 = CardBegin("Config", "Saved to external-config.json");
+            if (ActionRow("Save config", "Write the current settings", "Save"))
                 SaveConfig();
-            ImGui::SameLine();
-            if (ImGui::Button("Load config"))
+            if (ActionRow("Load config", "Reload the saved settings", "Load"))
                 LoadConfig();
-            ImGui::SameLine();
-            if (ImGui::Button("Reset settings"))
+            if (ActionRow("Reset settings", "Return every option to its default", "Reset"))
             {
                 g_settings = Settings{};
                 SaveConfig();
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Add waypoint here"))
+            if (ActionRow("Add waypoint here", "Store the local position as a waypoint", "Add"))
             {
                 std::lock_guard<std::mutex> lock(g_gameMutex);
                 if (g_game.valid)
                     g_rt.waypointPositions.push_back(g_game.local.pos);
             }
-            if (ImGui::Button("Clear waypoints"))
+            if (ActionRow("Clear waypoints", "Remove every stored waypoint", "Clear"))
                 g_rt.waypointPositions.clear();
-            ImGui::Separator();
-            ImGui::Text("Place: %llu  Game: %llu", static_cast<unsigned long long>(g_game.placeId),
-                        static_cast<unsigned long long>(g_game.gameId));
-            ImGui::Text("Players: %zu  Local: %s", g_game.entities.size(), g_game.local.name.c_str());
-            ImGui::Text("Menu: %s  |  Unload: %s  |  v%s", VkName(g_settings.menuKey), VkName(g_settings.unloadKey), kVersion);
-            ImGui::Text("%s", g_rt.bridgeStatus.c_str());
-            ImGui::EndTabItem();
+            CardEnd(c3);
+            CardScope c4 = CardBegin("About", "Session and version");
+            {
+                char b[128];
+                std::snprintf(b, sizeof(b), "%llu", static_cast<unsigned long long>(g_game.placeId));
+                InfoRow("Place", "Current place id", b);
+                std::snprintf(b, sizeof(b), "%llu", static_cast<unsigned long long>(g_game.gameId));
+                InfoRow("Game", "Current game id", b);
+                std::snprintf(b, sizeof(b), "%zu", g_game.entities.size());
+                InfoRow("Players", "Entities in the player list", b);
+                InfoRow("Menu key", "Opens and closes this menu", VkName(g_settings.menuKey));
+                InfoRow("Version", "Forma External build", kVersion);
+            }
+            CardNote(g_rt.bridgeStatus.c_str());
+            CardEnd(c4);
         }
-        ImGui::EndTabBar();
+        ImGui::PopStyleColor();
     }
+    ImGui::EndChild();
+
+    // ---- footer ----
+    ImGui::SetCursorPos(ImVec2(0, headerH + bodyH));
+    ImGui::BeginChild("##footer", ImVec2(ws.x, footerH), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    {
+        ImDrawList* fdl = ImGui::GetWindowDrawList();
+        const ImVec2 fp = ImGui::GetWindowPos();
+        fdl->AddRectFilled(fp, ImVec2(fp.x + ws.x, fp.y + footerH), g_th.footerBg);
+        fdl->AddLine(fp, ImVec2(fp.x + ws.x, fp.y), g_th.headerLine, 1.f);
+        std::string pname = "Not attached";
+        std::string psub = "waiting for Roblox";
+        {
+            std::lock_guard<std::mutex> lock(g_gameMutex);
+            if (g_attached.load() && g_game.valid && !g_game.local.name.empty())
+            {
+                pname = g_game.local.name;
+                char b[96];
+                std::snprintf(b, sizeof(b), "place %llu  |  %zu players", static_cast<unsigned long long>(g_game.placeId), g_game.entities.size());
+                psub = b;
+            }
+        }
+        const ImVec2 ac(fp.x + 38.f, fp.y + footerH * 0.5f);
+        fdl->AddCircleFilled(ac, 16.f, g_th.navActive);
+        if (!pname.empty())
+        {
+            char in[2]{pname[0], 0};
+            if (in[0] >= 'a' && in[0] <= 'z')
+                in[0] = static_cast<char>(in[0] - 32);
+            const ImVec2 is = g_fontBold->CalcTextSizeA(15.f, 1e30f, 0.f, in);
+            fdl->AddText(g_fontBold, 15.f, ImVec2(ac.x - is.x * 0.5f, ac.y - is.y * 0.5f), g_th.text, in);
+        }
+        fdl->AddText(g_fontBold, 15.f, ImVec2(fp.x + 64.f, fp.y + 11.f), g_th.text, pname.c_str());
+        fdl->AddText(g_fontSmall, 12.5f, ImVec2(fp.x + 64.f, fp.y + 31.f), g_th.dim, psub.c_str());
+        const char* key = VkName(g_settings.menuKey);
+        const char* tail = "to close";
+        const float kw = g_fontSmall->CalcTextSizeA(12.5f, 1e30f, 0.f, key).x;
+        const float tw = g_fontSmall->CalcTextSizeA(12.5f, 1e30f, 0.f, tail).x;
+        float rx = fp.x + ws.x - 26.f;
+        fdl->AddText(g_fontSmall, 12.5f, ImVec2(rx - tw, fp.y + footerH * 0.5f - 9.f), g_th.dim, tail);
+        rx -= tw + 10.f;
+        const ImVec2 kp(rx - kw - 20.f, fp.y + footerH * 0.5f - 13.f);
+        fdl->AddRect(kp, ImVec2(kp.x + kw + 20.f, kp.y + 26.f), g_th.cardBorder, 7.f, 0, 1.2f);
+        fdl->AddText(g_fontSmall, 12.5f, ImVec2(kp.x + 10.f, kp.y + 4.f), g_th.text, key);
+    }
+    ImGui::EndChild();
+
     ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 // ---------------------------------------------------------------------------
@@ -3102,6 +3779,7 @@ struct Overlay
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        LoadFonts();
         ApplyTheme(g_settings.darkTheme);
         ImGui_ImplWin32_Init(hwnd);
         ImGui_ImplDX11_Init(device, context);
@@ -3248,6 +3926,7 @@ static void RunOverlay()
         return;
     }
     overlay.initImGui();
+    g_overlayHwnd = overlay.hwnd;
     Process proc;
     HWND roblox = nullptr;
     auto lastFrame = std::chrono::steady_clock::now();
@@ -3349,6 +4028,7 @@ static void RunOverlay()
         }
         if (!roblox || !IsWindow(roblox))
             roblox = FindRobloxWindow(proc.pid);
+        g_robloxHwnd = roblox;
         if (roblox)
         {
             PositionOverlay(overlay.hwnd, roblox);
