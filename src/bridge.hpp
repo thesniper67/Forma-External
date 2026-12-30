@@ -53,10 +53,12 @@ public:
     {
         if (!available())
             return false;
-        HINTERNET session = WinHttpOpen(L"FormaExternal/1.2", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+        HINTERNET session = WinHttpOpen(L"FormaExternal/1.3", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
                                         WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session)
             return false;
+        // Loopback only: a stale bridge file must never stall the caller.
+        WinHttpSetTimeouts(session, 300, 300, 1200, 2000);
         bool ok = false;
         HINTERNET connect = WinHttpConnect(session, L"127.0.0.1", port, 0);
         if (connect)

@@ -40,7 +40,31 @@ public:
     bool attach(const wchar_t* exeName = L"RobloxPlayerBeta.exe")
     {
         detach();
-        pid = FindPid(exeName);
+        std::vector<DWORD> pids;
+        FindPids(exeName, pids);
+        DWORD chosen = 0;
+        for (DWORD candidate : pids)
+        {
+            if (HasLiveDataModel(candidate) && HasGameWindow(candidate))
+            {
+                chosen = candidate;
+                break;
+            }
+        }
+        if (!chosen)
+        {
+            for (DWORD candidate : pids)
+            {
+                if (HasLiveDataModel(candidate))
+                {
+                    chosen = candidate;
+                    break;
+                }
+            }
+        }
+        if (!chosen && !pids.empty())
+            chosen = pids.front();
+        pid = chosen;
         if (!pid)
             return false;
         handle = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
@@ -256,6 +280,75 @@ public:
     }
 
 public:
+    static void FindPids(const wchar_t* exeName, std::vector<DWORD>& out)
+    {
+        out.clear();
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE)
+            return;
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snap, &entry))
+        {
+            do
+            {
+                if (_wcsicmp(entry.szExeFile, exeName) == 0)
+                    out.push_back(entry.th32ProcessID);
+            } while (Process32NextW(snap, &entry));
+        }
+        CloseHandle(snap);
+    }
+
+    static bool HasGameWindow(DWORD pid)
+    {
+        struct Ctx
+        {
+            DWORD pid;
+            bool found;
+        } ctx{pid, false};
+        EnumWindows(
+            [](HWND hwnd, LPARAM lp) -> BOOL {
+                Ctx* c = reinterpret_cast<Ctx*>(lp);
+                DWORD wpid = 0;
+                GetWindowThreadProcessId(hwnd, &wpid);
+                if (wpid != c->pid || !IsWindowVisible(hwnd))
+                    return TRUE;
+                wchar_t cls[64]{};
+                GetClassNameW(hwnd, cls, 64);
+                if (wcscmp(cls, L"WINDOWSCLIENT") == 0 || wcsstr(cls, L"Roblox") != nullptr)
+                {
+                    c->found = true;
+                    return FALSE;
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&ctx));
+        return ctx.found;
+    }
+
+    static bool HasLiveDataModel(DWORD pid)
+    {
+        HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
+        if (!h)
+            return false;
+        bool ok = false;
+        const uintptr_t base = FindModuleBase(pid, L"RobloxPlayerBeta.exe");
+        if (base)
+        {
+            uintptr_t fake = 0, real = 0;
+            SIZE_T got = 0;
+            if (ReadProcessMemory(h, reinterpret_cast<LPCVOID>(base + Offsets::FakeDataModel::Pointer), &fake,
+                                  sizeof(fake), &got) &&
+                fake &&
+                ReadProcessMemory(h, reinterpret_cast<LPCVOID>(fake + Offsets::FakeDataModel::RealDataModel), &real,
+                                  sizeof(real), &got) &&
+                real)
+                ok = true;
+        }
+        CloseHandle(h);
+        return ok;
+    }
+
     static DWORD FindPid(const wchar_t* exeName)
     {
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);

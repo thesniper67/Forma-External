@@ -1,6 +1,6 @@
-# Forma External
+# Forma External v1.3.0
 
-Real external overlay for Roblox 0.751.0.7511605 (`version-52ce6b53b208434f`).
+Real external overlay for Roblox 0.751.0.7511608 (`version-dad5a61e875c45b3`).
 
 Forma External is a separate process. It opens `RobloxPlayerBeta.exe` with
 `PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION`, resolves the exe
@@ -27,8 +27,11 @@ Output: `build/bin/x64/Release/FormaExternal.exe` (uses the ImGui sources from
 
 1. Start Roblox (with the Forma module loaded for the Lua-backed features).
 2. Run `FormaExternal.exe`.
-3. `Insert` toggles the menu (click-through is disabled while the menu is open).
+3. `Right Ctrl` toggles the menu (click-through is disabled while the menu is open). Every bind is rebindable from the Keybinds tab by clicking it and pressing the key; `Insert` from older configs migrates to `Right Ctrl` automatically.
 4. `End` unloads.
+
+If more than one Roblox client is running the external attaches to the one with a
+live DataModel (in game) rather than an idle app window.
 
 `FormaExternal.exe --selftest` attaches, reads the game state once and writes
 `%LOCALAPPDATA%\Forma\external-selftest.txt` (pid, base, DataModel, view matrix,
@@ -36,6 +39,11 @@ players, projected screen positions) then exits.
 
 ## Features
 
+- **Overlay**: corner boxes, box fill, snaplines, aim-target highlight (yellow
+  bracket + arrow on the entity the aimbot would pick), aimbot FOV circle,
+  crosshair, watermark (version, FPS, players, place id), toast notifications on
+  hotkey toggles, dark/light theme, stream proof (excluded from capture),
+  hide-when-Roblox-unfocused, Home tab with quick toggles and live status.
 - **Visuals**: ESP boxes, names, health bars, armor bars, distance, team colors,
   skeleton, head dot, offscreen arrows, radar, player tracker, waypoints,
   fullbright, no fog, no flash/smoke, full map reveal, FOV changer, camera zoom
@@ -60,9 +68,11 @@ players, projected screen positions) then exits.
 - **Dev**: remote spy, remote fuzzer, script dumper, save instance, model
   grabber, Lua script box, bridge status/output viewer.
 - **Utility**: FPS/ping display, inventory viewer, config save/load
-  (`%LOCALAPPDATA%\Forma\external-config.json`), waypoints, keybind editor.
+  (`%LOCALAPPDATA%\Forma\external-config.json`, also saved whenever the menu
+  closes), waypoints, keybind editor with click-to-bind capture.
 
 ## Offsets
 
-`src/offsets.hpp` holds the offsets for `version-c1f9d027352b4852` (vexor.wtf
-dump + FormaModule client offsets). Re-dump and update when Roblox updates.
+`src/offsets.hpp` holds the offsets for `version-dad5a61e875c45b3`
+(0.751.0.7511608; Credoxy 3.8.9 dump + FormaModule client offsets). Re-dump and
+update when Roblox updates.

@@ -1,4 +1,4 @@
-// Forma External - real external overlay for Roblox 0.751.0.7511602.
+// Forma External v1.3.0 - real external overlay for Roblox 0.751.0.7511608.
 // Separate process: reads RobloxPlayerBeta.exe memory with the Forma offsets,
 // renders an ImGui overlay over the Roblox window, and writes movement values.
 #include <windows.h>
@@ -31,6 +31,8 @@
 
 using json = nlohmann::json;
 using namespace ext;
+
+inline constexpr const char* kVersion = "1.3.0";
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -196,8 +198,21 @@ struct Settings
     bool toolSpam = false;
     bool nameTags = true;
 
+    // Overlay extras
+    bool espSnaplines = false;
+    bool espBoxFill = false;
+    bool espCornerBox = false;
+    bool espTargetHighlight = true;
+    bool showFovCircle = true;
+    bool showCrosshair = false;
+    bool showWatermark = true;
+    bool hideUnfocused = false;
+    bool streamProof = false;
+    bool darkTheme = false;
+    bool showNotifications = true;
+
     // Keybinds
-    int menuKey = VK_INSERT;
+    int menuKey = VK_RCONTROL;
     int unloadKey = VK_END;
     int aimbotKey = VK_XBUTTON2;
     int triggerbotKey = VK_XBUTTON1;
@@ -214,9 +229,13 @@ std::mutex g_settingsMutex;
 std::atomic<bool> g_running{true};
 std::atomic<bool> g_menuOpen{false};
 std::atomic<bool> g_attached{false};
+std::atomic<DWORD> g_attachedPid{0};
 std::atomic<int> g_frameCount{0};
 std::atomic<float> g_fps{0.f};
 std::atomic<float> g_ping{0.f};
+bool g_lastDarkTheme = false;
+bool g_lastStreamProof = false;
+bool g_overlayHidden = false;
 std::atomic<bool> g_selftest{false};
 std::atomic<bool> g_selftestDone{false};
 std::string g_status = "Waiting for Roblox...";
@@ -1737,6 +1756,17 @@ static void SaveConfig()
     j["espZoomUnlock"] = g_settings.espZoomUnlock;
     j["espThirdPerson"] = g_settings.espThirdPerson;
     j["espFreecam"] = g_settings.espFreecam;
+    j["espSnaplines"] = g_settings.espSnaplines;
+    j["espBoxFill"] = g_settings.espBoxFill;
+    j["espCornerBox"] = g_settings.espCornerBox;
+    j["espTargetHighlight"] = g_settings.espTargetHighlight;
+    j["showFovCircle"] = g_settings.showFovCircle;
+    j["showCrosshair"] = g_settings.showCrosshair;
+    j["showWatermark"] = g_settings.showWatermark;
+    j["hideUnfocused"] = g_settings.hideUnfocused;
+    j["streamProof"] = g_settings.streamProof;
+    j["darkTheme"] = g_settings.darkTheme;
+    j["showNotifications"] = g_settings.showNotifications;
     j["espMaxDistance"] = g_settings.espMaxDistance;
     j["espFovValue"] = g_settings.espFovValue;
     j["espZoomValue"] = g_settings.espZoomValue;
@@ -1953,11 +1983,205 @@ static void LoadConfig()
     b("remoteSpy", g_settings.remoteSpy);
     i("espKey", g_settings.espKey); i("silentKey", g_settings.silentKey); i("killAuraKey", g_settings.killAuraKey);
     i("farmKey", g_settings.farmKey); i("teleportKey", g_settings.teleportKey);
+    b("espSnaplines", g_settings.espSnaplines); b("espBoxFill", g_settings.espBoxFill);
+    b("espCornerBox", g_settings.espCornerBox); b("espTargetHighlight", g_settings.espTargetHighlight);
+    b("showFovCircle", g_settings.showFovCircle); b("showCrosshair", g_settings.showCrosshair);
+    b("showWatermark", g_settings.showWatermark); b("hideUnfocused", g_settings.hideUnfocused);
+    b("streamProof", g_settings.streamProof); b("darkTheme", g_settings.darkTheme);
+    b("showNotifications", g_settings.showNotifications);
+    if (g_settings.menuKey == VK_INSERT)
+        g_settings.menuKey = VK_RCONTROL;
 }
 
 // ---------------------------------------------------------------------------
 // Overlay rendering
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Theme, notifications, key names and keybind capture
+// ---------------------------------------------------------------------------
+static void ApplyTheme(bool dark)
+{
+    ImGuiStyle& st = ImGui::GetStyle();
+    if (dark)
+        ImGui::StyleColorsDark();
+    else
+        ImGui::StyleColorsLight();
+    st.WindowRounding = 14.f;
+    st.ChildRounding = 12.f;
+    st.FrameRounding = 10.f;
+    st.PopupRounding = 12.f;
+    st.ScrollbarRounding = 12.f;
+    st.GrabRounding = 10.f;
+    st.TabRounding = 10.f;
+    st.WindowPadding = ImVec2(14.f, 14.f);
+    st.FramePadding = ImVec2(10.f, 6.f);
+    st.ItemSpacing = ImVec2(10.f, 8.f);
+    st.WindowBorderSize = 0.f;
+    st.FrameBorderSize = 0.f;
+    ImVec4* c = st.Colors;
+    if (dark)
+    {
+        c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.13f, 0.97f);
+        c[ImGuiCol_ChildBg] = ImVec4(0.12f, 0.13f, 0.17f, 0.94f);
+        c[ImGuiCol_PopupBg] = ImVec4(0.12f, 0.13f, 0.17f, 0.98f);
+        c[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.18f, 0.23f, 1.00f);
+        c[ImGuiCol_FrameBgHovered] = ImVec4(0.20f, 0.23f, 0.30f, 1.00f);
+        c[ImGuiCol_FrameBgActive] = ImVec4(0.24f, 0.28f, 0.36f, 1.00f);
+        c[ImGuiCol_TitleBg] = ImVec4(0.07f, 0.08f, 0.11f, 1.00f);
+        c[ImGuiCol_TitleBgActive] = ImVec4(0.07f, 0.08f, 0.11f, 1.00f);
+        c[ImGuiCol_Header] = ImVec4(0.26f, 0.52f, 1.00f, 0.28f);
+        c[ImGuiCol_HeaderHovered] = ImVec4(0.26f, 0.52f, 1.00f, 0.38f);
+        c[ImGuiCol_HeaderActive] = ImVec4(0.26f, 0.52f, 1.00f, 0.48f);
+        c[ImGuiCol_Tab] = ImVec4(0.14f, 0.16f, 0.21f, 1.00f);
+        c[ImGuiCol_TabHovered] = ImVec4(0.26f, 0.52f, 1.00f, 0.45f);
+        c[ImGuiCol_TabActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
+        c[ImGuiCol_Button] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
+        c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.52f, 1.00f, 1.00f);
+        c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
+        c[ImGuiCol_CheckMark] = ImVec4(0.36f, 0.60f, 1.00f, 1.00f);
+        c[ImGuiCol_SliderGrab] = ImVec4(0.30f, 0.56f, 1.00f, 1.00f);
+        c[ImGuiCol_SliderGrabActive] = ImVec4(0.42f, 0.66f, 1.00f, 1.00f);
+        c[ImGuiCol_Text] = ImVec4(0.92f, 0.94f, 0.98f, 1.00f);
+        c[ImGuiCol_TextDisabled] = ImVec4(0.55f, 0.60f, 0.70f, 1.00f);
+        c[ImGuiCol_Border] = ImVec4(0.24f, 0.27f, 0.34f, 0.70f);
+        c[ImGuiCol_Separator] = ImVec4(0.24f, 0.27f, 0.34f, 0.70f);
+        return;
+    }
+    c[ImGuiCol_WindowBg] = ImVec4(0.93f, 0.95f, 0.99f, 0.97f);
+    c[ImGuiCol_ChildBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.92f);
+    c[ImGuiCol_PopupBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.98f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.84f, 0.89f, 0.96f, 1.00f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.78f, 0.85f, 0.95f, 1.00f);
+    c[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+    c[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+    c[ImGuiCol_Header] = ImVec4(0.20f, 0.45f, 0.95f, 0.18f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.28f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.38f);
+    c[ImGuiCol_Tab] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
+    c[ImGuiCol_TabHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.35f);
+    c[ImGuiCol_TabActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
+    c[ImGuiCol_Button] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.52f, 1.00f, 1.00f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
+    c[ImGuiCol_CheckMark] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
+    c[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
+    c[ImGuiCol_Text] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.45f, 0.50f, 0.58f, 1.00f);
+    c[ImGuiCol_Border] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
+    c[ImGuiCol_Separator] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
+}
+
+struct Toast
+{
+    std::string text;
+    std::chrono::steady_clock::time_point until;
+};
+std::vector<Toast> g_toasts;
+
+static void Notify(const std::string& text)
+{
+    if (!g_settings.showNotifications)
+        return;
+    g_toasts.push_back({text, std::chrono::steady_clock::now() + std::chrono::milliseconds(1600)});
+    if (g_toasts.size() > 6)
+        g_toasts.erase(g_toasts.begin());
+}
+
+static const char* VkName(int vk)
+{
+    switch (vk)
+    {
+    case 0: return "None";
+    case VK_LBUTTON: return "Mouse 1";
+    case VK_RBUTTON: return "Mouse 2";
+    case VK_MBUTTON: return "Mouse 3";
+    case VK_XBUTTON1: return "Mouse 4";
+    case VK_XBUTTON2: return "Mouse 5";
+    case VK_RCONTROL: return "Right Ctrl";
+    case VK_LCONTROL: return "Left Ctrl";
+    case VK_RMENU: return "Right Alt";
+    case VK_LMENU: return "Left Alt";
+    case VK_RSHIFT: return "Right Shift";
+    case VK_LSHIFT: return "Left Shift";
+    case VK_INSERT: return "Insert";
+    case VK_DELETE: return "Delete";
+    case VK_HOME: return "Home";
+    case VK_END: return "End";
+    case VK_PRIOR: return "Page Up";
+    case VK_NEXT: return "Page Down";
+    case VK_SPACE: return "Space";
+    case VK_TAB: return "Tab";
+    case VK_CAPITAL: return "Caps Lock";
+    case VK_RETURN: return "Enter";
+    case VK_ESCAPE: return "Escape";
+    case VK_UP: return "Up";
+    case VK_DOWN: return "Down";
+    case VK_LEFT: return "Left";
+    case VK_RIGHT: return "Right";
+    default: break;
+    }
+    static char buf[16];
+    if (vk >= '0' && vk <= '9') { std::snprintf(buf, sizeof(buf), "%c", static_cast<char>(vk)); return buf; }
+    if (vk >= 'A' && vk <= 'Z') { std::snprintf(buf, sizeof(buf), "%c", static_cast<char>(vk)); return buf; }
+    if (vk >= VK_F1 && vk <= VK_F24) { std::snprintf(buf, sizeof(buf), "F%d", vk - VK_F1 + 1); return buf; }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { std::snprintf(buf, sizeof(buf), "Num %d", vk - VK_NUMPAD0); return buf; }
+    std::snprintf(buf, sizeof(buf), "VK 0x%02X", vk & 0xFF);
+    return buf;
+}
+
+int* g_captureTarget = nullptr;
+
+static void KeyBindRow(const char* label, int& vk)
+{
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(220.f);
+    const bool capturing = g_captureTarget == &vk;
+    char btn[96];
+    if (capturing)
+        std::snprintf(btn, sizeof(btn), "press a key...##%s", label);
+    else
+        std::snprintf(btn, sizeof(btn), "%s##%s", VkName(vk), label);
+    if (ImGui::Button(btn, ImVec2(170.f, 0.f)))
+        g_captureTarget = capturing ? nullptr : &vk;
+    ImGui::SameLine();
+    char clr[96];
+    std::snprintf(clr, sizeof(clr), "clear##%s", label);
+    if (ImGui::SmallButton(clr))
+    {
+        vk = 0;
+        if (g_captureTarget == &vk)
+            g_captureTarget = nullptr;
+    }
+}
+
+static void DrawToasts()
+{
+    if (g_toasts.empty())
+        return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const auto now = std::chrono::steady_clock::now();
+    g_toasts.erase(std::remove_if(g_toasts.begin(), g_toasts.end(),
+                                  [&](const Toast& t) { return t.until <= now; }),
+                   g_toasts.end());
+    if (!dl)
+        return;
+    const ImGuiIO& io = ImGui::GetIO();
+    float y = 64.f;
+    for (const Toast& t : g_toasts)
+    {
+        const ImVec2 ts = ImGui::CalcTextSize(t.text.c_str());
+        const float x = io.DisplaySize.x - ts.x - 34.f;
+        dl->AddRectFilled(ImVec2(x - 10.f, y - 4.f), ImVec2(x + ts.x + 10.f, y + ts.y + 4.f),
+                          IM_COL32(16, 18, 24, 210), 8.f);
+        dl->AddRect(ImVec2(x - 10.f, y - 4.f), ImVec2(x + ts.x + 10.f, y + ts.y + 4.f),
+                    IM_COL32(80, 140, 255, 200), 8.f, 0, 1.2f);
+        dl->AddText(ImVec2(x, y), IM_COL32(240, 244, 255, 240), t.text.c_str());
+        y += ts.y + 14.f;
+    }
+}
+
 static void DrawESP(const GameState& g)
 {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -1966,8 +2190,31 @@ static void DrawESP(const GameState& g)
     const Vec2 center{g.width * 0.5f, g.height * 0.5f};
     const float maxDist = g_settings.espXray ? 5000.f : g_settings.espMaxDistance;
     int drawn = 0;
-    for (const PlayerEntity& e : g.entities)
+    int aimIndex = -1;
+    if (g_settings.espTargetHighlight && (g_settings.aimbot || g_settings.aimAssist || g_settings.triggerbot))
     {
+        float bestDist = g_settings.aimbotFov;
+        for (size_t ai = 0; ai < g.entities.size(); ++ai)
+        {
+            const PlayerEntity& ae = g.entities[ai];
+            if (!ae.valid || ae.isLocal || ae.health <= 0.f)
+                continue;
+            Vec2 sc{};
+            if (!g.worldToScreen(g_settings.aimbotBone == 0 ? ae.headPos : ae.pos, sc))
+                continue;
+            const float ddx = sc.x - center.x;
+            const float ddy = sc.y - center.y;
+            const float d = sqrtf(ddx * ddx + ddy * ddy);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                aimIndex = static_cast<int>(ai);
+            }
+        }
+    }
+    for (size_t ei = 0; ei < g.entities.size(); ++ei)
+    {
+        const PlayerEntity& e = g.entities[ei];
         if (!e.valid || e.isLocal)
             continue;
         const float dist = (e.pos - g.local.pos).length();
@@ -2013,10 +2260,48 @@ static void DrawESP(const GameState& g)
             color = IM_COL32(static_cast<int>(e.teamColor[0] * 255), static_cast<int>(e.teamColor[1] * 255),
                              static_cast<int>(e.teamColor[2] * 255), 255);
         }
+        const bool isTarget = static_cast<int>(ei) == aimIndex;
+        const float bx0 = left;
+        const float by0 = top;
+        const float bx1 = left + boxWidth;
+        const float by1 = top + boxHeight;
+        if (g_settings.espSnaplines)
+            dl->AddLine(ImVec2(center.x, g.height), ImVec2(headScreen.x, by1), color, 1.2f);
+        if (g_settings.espBoxFill)
+            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), (color & 0x00FFFFFFu) | 0x2E000000u);
         if (g_settings.espBoxes)
         {
-            dl->AddRect(ImVec2(left, top), ImVec2(left + boxWidth, top + boxHeight), IM_COL32(0, 0, 0, 200), 0.f, 0, 3.f);
-            dl->AddRect(ImVec2(left, top), ImVec2(left + boxWidth, top + boxHeight), color, 0.f, 0, 1.5f);
+            if (g_settings.espCornerBox)
+            {
+                const float cw = std::max(3.f, boxWidth * 0.28f);
+                const float ch = std::max(3.f, boxHeight * 0.16f);
+                const float th = isTarget ? 2.4f : 1.8f;
+                const ImU32 shadow = IM_COL32(0, 0, 0, 190);
+                auto corner = [&](float cx, float cy, float sx, float sy) {
+                    dl->AddLine(ImVec2(cx, cy), ImVec2(cx + cw * sx, cy), shadow, th + 2.f);
+                    dl->AddLine(ImVec2(cx, cy), ImVec2(cx, cy + ch * sy), shadow, th + 2.f);
+                    dl->AddLine(ImVec2(cx, cy), ImVec2(cx + cw * sx, cy), color, th);
+                    dl->AddLine(ImVec2(cx, cy), ImVec2(cx, cy + ch * sy), color, th);
+                };
+                corner(bx0, by0, 1.f, 1.f);
+                corner(bx1, by0, -1.f, 1.f);
+                corner(bx0, by1, 1.f, -1.f);
+                corner(bx1, by1, -1.f, -1.f);
+            }
+            else
+            {
+                dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(0, 0, 0, 200), 0.f, 0, 3.f);
+                dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), color, 0.f, 0, isTarget ? 2.4f : 1.5f);
+            }
+            if (isTarget)
+            {
+                const float m = 5.f;
+                dl->AddRect(ImVec2(bx0 - m, by0 - m), ImVec2(bx1 + m, by1 + m), IM_COL32(255, 210, 70, 230), 0.f, 0, 1.5f);
+                const float tri = 6.f;
+                const float ty = by0 - m - 4.f;
+                dl->AddTriangleFilled(ImVec2(headScreen.x, ty), ImVec2(headScreen.x - tri, ty - tri * 1.6f),
+                                      ImVec2(headScreen.x + tri, ty - tri * 1.6f), IM_COL32(255, 210, 70, 235));
+            }
         }
         if (g_settings.espHealth && e.maxHealth > 0.f)
         {
@@ -2229,6 +2514,38 @@ static void DrawESP(const GameState& g)
             }
         }
     }
+    if (g_settings.showFovCircle && (g_settings.aimbot || g_settings.aimAssist || g_settings.triggerbot))
+    {
+        const float r = g_settings.aimbotFov;
+        dl->AddCircle(ImVec2(center.x, center.y), r, IM_COL32(0, 0, 0, 120), 96, 3.f);
+        dl->AddCircle(ImVec2(center.x, center.y), r, IM_COL32(90, 160, 255, 200), 96, 1.4f);
+    }
+    if (g_settings.showCrosshair)
+    {
+        const float len = 6.f, gap = 3.f;
+        const ImU32 cc = IM_COL32(240, 244, 255, 220);
+        const ImU32 cs = IM_COL32(0, 0, 0, 180);
+        dl->AddLine(ImVec2(center.x - gap - len, center.y), ImVec2(center.x - gap, center.y), cs, 3.f);
+        dl->AddLine(ImVec2(center.x + gap, center.y), ImVec2(center.x + gap + len, center.y), cs, 3.f);
+        dl->AddLine(ImVec2(center.x, center.y - gap - len), ImVec2(center.x, center.y - gap), cs, 3.f);
+        dl->AddLine(ImVec2(center.x, center.y + gap), ImVec2(center.x, center.y + gap + len), cs, 3.f);
+        dl->AddLine(ImVec2(center.x - gap - len, center.y), ImVec2(center.x - gap, center.y), cc, 1.5f);
+        dl->AddLine(ImVec2(center.x + gap, center.y), ImVec2(center.x + gap + len, center.y), cc, 1.5f);
+        dl->AddLine(ImVec2(center.x, center.y - gap - len), ImVec2(center.x, center.y - gap), cc, 1.5f);
+        dl->AddLine(ImVec2(center.x, center.y + gap), ImVec2(center.x, center.y + gap + len), cc, 1.5f);
+    }
+    if (g_settings.showWatermark)
+    {
+        char wm[160];
+        std::snprintf(wm, sizeof(wm), "Forma External v%s  |  %.0f FPS  |  %zu players  |  place %llu", kVersion,
+                      g_fps.load(), g.entities.size(), static_cast<unsigned long long>(g.placeId));
+        const ImVec2 ts = ImGui::CalcTextSize(wm);
+        const ImVec2 p(g.width - ts.x - 16.f, 14.f);
+        dl->AddRectFilled(ImVec2(p.x - 8.f, p.y - 4.f), ImVec2(p.x + ts.x + 8.f, p.y + ts.y + 4.f),
+                          IM_COL32(12, 14, 20, 170), 7.f);
+        dl->AddText(ImVec2(p.x + 1.f, p.y + 1.f), IM_COL32(0, 0, 0, 200), wm);
+        dl->AddText(p, IM_COL32(232, 238, 250, 240), wm);
+    }
     if (g_settings.showFps || g_settings.showPing)
     {
         char buf[128];
@@ -2252,18 +2569,91 @@ static void DrawMenu()
 {
     if (!g_menuOpen.load())
         return;
-    ImGui::SetNextWindowSize(ImVec2(560, 620), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(720, 660), ImGuiCond_FirstUseEver);
     ImGui::Begin("Forma External", nullptr, ImGuiWindowFlags_NoCollapse);
-    ImGui::Text("Attached: %s", g_attached.load() ? "yes" : "no");
-    ImGui::SameLine();
-    ImGui::Text("| %s", g_status.c_str());
-    ImGui::Separator();
-    if (ImGui::BeginTabBar("tabs"))
     {
+        const bool attached = g_attached.load();
+        const ImVec4 dot = attached ? ImVec4(0.24f, 0.78f, 0.42f, 1.f) : ImVec4(0.95f, 0.45f, 0.35f, 1.f);
+        ImGui::TextColored(dot, "%s", attached ? "attached" : "waiting");
+        ImGui::SameLine();
+        if (attached)
+            ImGui::Text("| pid %lu | %.0f FPS | %zu players | place %llu", static_cast<unsigned long>(g_attachedPid.load()),
+                        g_fps.load(), g_game.entities.size(), static_cast<unsigned long long>(g_game.placeId));
+        else
+            ImGui::Text("| %s | %.0f FPS", g_status.c_str(), g_fps.load());
+    }
+    ImGui::Separator();
+    if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyScroll))
+    {
+        if (ImGui::BeginTabItem("Home"))
+        {
+            ImGui::TextWrapped("%s toggles this menu, %s unloads. Settings save when the menu closes.", VkName(g_settings.menuKey), VkName(g_settings.unloadKey));
+            ImGui::Separator();
+            if (ImGui::BeginTable("homeQuick", 2, ImGuiTableFlags_SizingStretchSame))
+            {
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("ESP", &g_settings.esp);
+                ImGui::Checkbox("Aimbot (hold)", &g_settings.aimbot);
+                ImGui::Checkbox("Triggerbot (hold)", &g_settings.triggerbot);
+                ImGui::Checkbox("Silent aim (Lua)", &g_settings.silentAim);
+                ImGui::Checkbox("Kill aura (Lua)", &g_settings.killAura);
+                ImGui::Checkbox("Auto farm (Lua)", &g_settings.autoFarm);
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Fly", &g_settings.fly);
+                ImGui::Checkbox("Noclip", &g_settings.noclip);
+                ImGui::Checkbox("Anti-AFK", &g_settings.antiAfk);
+                ImGui::Checkbox("God mode (Lua)", &g_settings.godMode);
+                ImGui::Checkbox("Remote spy (Lua)", &g_settings.remoteSpy);
+                ImGui::Checkbox("Stream proof", &g_settings.streamProof);
+                ImGui::EndTable();
+            }
+            ImGui::Separator();
+            ImGui::Checkbox("Dark theme", &g_settings.darkTheme);
+            ImGui::SameLine();
+            ImGui::Checkbox("Hide when Roblox unfocused", &g_settings.hideUnfocused);
+            ImGui::SameLine();
+            ImGui::Checkbox("Notifications", &g_settings.showNotifications);
+            ImGui::Separator();
+            {
+                std::lock_guard<std::mutex> lock(g_gameMutex);
+                ImGui::Text("Local: %s   pos %.1f, %.1f, %.1f", g_game.local.name.c_str(), g_game.local.pos.x,
+                            g_game.local.pos.y, g_game.local.pos.z);
+                ImGui::Text("Health %.0f / %.0f   Armor %.0f", g_game.local.health, g_game.local.maxHealth,
+                            g_game.local.armor);
+            }
+            if (ImGui::Button("Copy position"))
+            {
+                std::lock_guard<std::mutex> lock(g_gameMutex);
+                if (g_game.valid)
+                {
+                    char buf[128];
+                    std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", g_game.local.pos.x, g_game.local.pos.y,
+                                  g_game.local.pos.z);
+                    g_rt.scriptResult = buf;
+                    Notify(std::string("Position copied: ") + buf);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rejoin"))
+                g_rt.pendingAction = "rejoin";
+            ImGui::SameLine();
+            if (ImGui::Button("Unload"))
+                g_running.store(false);
+            ImGui::SameLine();
+            ImGui::TextDisabled("v%s", kVersion);
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem("Visuals"))
         {
             ImGui::Checkbox("ESP", &g_settings.esp);
             ImGui::Checkbox("Boxes", &g_settings.espBoxes);
+            ImGui::Checkbox("Corner boxes", &g_settings.espCornerBox);
+            ImGui::Checkbox("Box fill", &g_settings.espBoxFill);
+            ImGui::Checkbox("Snaplines", &g_settings.espSnaplines);
+            ImGui::Checkbox("Highlight aim target", &g_settings.espTargetHighlight);
+            ImGui::Checkbox("Aimbot FOV circle", &g_settings.showFovCircle);
+            ImGui::Checkbox("Crosshair", &g_settings.showCrosshair);
+            ImGui::Checkbox("Watermark", &g_settings.showWatermark);
             ImGui::Checkbox("Names", &g_settings.espNames);
             ImGui::Checkbox("Health bars", &g_settings.espHealth);
             ImGui::Checkbox("Armor bars", &g_settings.espArmor);
@@ -2547,16 +2937,17 @@ static void DrawMenu()
         }
         if (ImGui::BeginTabItem("Keybinds"))
         {
-            ImGui::TextWrapped("Set a virtual-key code (0 = off). Insert toggles the menu, End unloads.");
-            ImGui::InputInt("Menu key", &g_settings.menuKey);
-            ImGui::InputInt("Unload key", &g_settings.unloadKey);
-            ImGui::InputInt("Aimbot key", &g_settings.aimbotKey);
-            ImGui::InputInt("Triggerbot key", &g_settings.triggerbotKey);
-            ImGui::InputInt("ESP toggle key", &g_settings.espKey);
-            ImGui::InputInt("Silent aim toggle key", &g_settings.silentKey);
-            ImGui::InputInt("Kill aura toggle key", &g_settings.killAuraKey);
-            ImGui::InputInt("Auto farm toggle key", &g_settings.farmKey);
-            ImGui::InputInt("Teleport to cursor key", &g_settings.teleportKey);
+            ImGui::TextWrapped("Click a bind, then press the key you want. Escape clears it. Right Ctrl toggles the menu by default.");
+            ImGui::Separator();
+            KeyBindRow("Menu toggle", g_settings.menuKey);
+            KeyBindRow("Unload", g_settings.unloadKey);
+            KeyBindRow("Aimbot (hold)", g_settings.aimbotKey);
+            KeyBindRow("Triggerbot (hold)", g_settings.triggerbotKey);
+            KeyBindRow("ESP toggle", g_settings.espKey);
+            KeyBindRow("Silent aim toggle", g_settings.silentKey);
+            KeyBindRow("Kill aura toggle", g_settings.killAuraKey);
+            KeyBindRow("Auto farm toggle", g_settings.farmKey);
+            KeyBindRow("Teleport to cursor", g_settings.teleportKey);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Utility"))
@@ -2594,7 +2985,7 @@ static void DrawMenu()
             ImGui::Text("Place: %llu  Game: %llu", static_cast<unsigned long long>(g_game.placeId),
                         static_cast<unsigned long long>(g_game.gameId));
             ImGui::Text("Players: %zu  Local: %s", g_game.entities.size(), g_game.local.name.c_str());
-            ImGui::Text("Menu key: Insert  |  Unload: End");
+            ImGui::Text("Menu: %s  |  Unload: %s  |  v%s", VkName(g_settings.menuKey), VkName(g_settings.unloadKey), kVersion);
             ImGui::Text("%s", g_rt.bridgeStatus.c_str());
             ImGui::EndTabItem();
         }
@@ -2622,6 +3013,11 @@ struct Overlay
             return 1;
         switch (msg)
         {
+        case WM_NCHITTEST:
+            // The DWM-extended frame would otherwise hand every click to the
+            // caption; the overlay is a client surface, ImGui draws its own
+            // title bar and handles dragging.
+            return HTCLIENT;
         case WM_DESTROY:
             return 0;
         }
@@ -2706,47 +3102,7 @@ struct Overlay
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-        ImGui::StyleColorsLight();
-        {
-            ImGuiStyle& st = ImGui::GetStyle();
-            st.WindowRounding = 14.f;
-            st.ChildRounding = 12.f;
-            st.FrameRounding = 10.f;
-            st.PopupRounding = 12.f;
-            st.ScrollbarRounding = 12.f;
-            st.GrabRounding = 10.f;
-            st.TabRounding = 10.f;
-            st.WindowPadding = ImVec2(14.f, 14.f);
-            st.FramePadding = ImVec2(10.f, 6.f);
-            st.ItemSpacing = ImVec2(10.f, 8.f);
-            st.WindowBorderSize = 0.f;
-            st.FrameBorderSize = 0.f;
-            ImVec4* c = st.Colors;
-            c[ImGuiCol_WindowBg] = ImVec4(0.93f, 0.95f, 0.99f, 0.97f);
-            c[ImGuiCol_ChildBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.92f);
-            c[ImGuiCol_PopupBg] = ImVec4(1.00f, 1.00f, 1.00f, 0.98f);
-            c[ImGuiCol_FrameBg] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
-            c[ImGuiCol_FrameBgHovered] = ImVec4(0.84f, 0.89f, 0.96f, 1.00f);
-            c[ImGuiCol_FrameBgActive] = ImVec4(0.78f, 0.85f, 0.95f, 1.00f);
-            c[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-            c[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-            c[ImGuiCol_Header] = ImVec4(0.20f, 0.45f, 0.95f, 0.18f);
-            c[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.28f);
-            c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.38f);
-            c[ImGuiCol_Tab] = ImVec4(0.89f, 0.92f, 0.97f, 1.00f);
-            c[ImGuiCol_TabHovered] = ImVec4(0.20f, 0.45f, 0.95f, 0.35f);
-            c[ImGuiCol_TabActive] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
-            c[ImGuiCol_Button] = ImVec4(0.20f, 0.45f, 0.95f, 0.90f);
-            c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.52f, 1.00f, 1.00f);
-            c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
-            c[ImGuiCol_CheckMark] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
-            c[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.45f, 0.95f, 1.00f);
-            c[ImGuiCol_SliderGrabActive] = ImVec4(0.16f, 0.38f, 0.85f, 1.00f);
-            c[ImGuiCol_Text] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-            c[ImGuiCol_TextDisabled] = ImVec4(0.45f, 0.50f, 0.58f, 1.00f);
-            c[ImGuiCol_Border] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
-            c[ImGuiCol_Separator] = ImVec4(0.80f, 0.84f, 0.90f, 0.60f);
-        }
+        ApplyTheme(g_settings.darkTheme);
         ImGui_ImplWin32_Init(hwnd);
         ImGui_ImplDX11_Init(device, context);
         imguiReady = true;
@@ -2759,6 +3115,7 @@ struct Overlay
         ImGui::NewFrame();
         DrawESP(g);
         DrawMenu();
+        DrawToasts();
         ImGui::Render();
         const float clear[4]{0.f, 0.f, 0.f, 0.f};
         context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -2835,6 +3192,14 @@ static void SetClickThrough(HWND hwnd, bool clickThrough)
     else
         ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    // A layered window keeps the old hit-test state until the frame is
+    // re-evaluated, so push it through or the menu stays click-through.
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if (!clickThrough)
+    {
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+    }
 }
 
 static void WriteSelftest(const GameState& g, const Process& proc)
@@ -2898,30 +3263,75 @@ static void RunOverlay()
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        // Menu toggle
-        if (KeyPressed(g_settings.menuKey))
+        // Keybind capture swallows the next key press
+        if (g_captureTarget)
         {
-            const bool open = !g_menuOpen.load();
-            g_menuOpen.store(open);
-            SetClickThrough(overlay.hwnd, !open);
-            if (!open && roblox && IsWindow(roblox))
-                SetForegroundWindow(roblox);
+            for (int vk = 1; vk < 255; ++vk)
+            {
+                if (!KeyPressed(vk))
+                    continue;
+                *g_captureTarget = vk == VK_ESCAPE ? 0 : vk;
+                Notify(std::string("Bound: ") + VkName(*g_captureTarget));
+                g_captureTarget = nullptr;
+                break;
+            }
         }
-        if (KeyPressed(g_settings.unloadKey))
+        else
         {
-            g_running.store(false);
-            break;
+            // Menu toggle
+            if (KeyPressed(g_settings.menuKey))
+            {
+                const bool open = !g_menuOpen.load();
+                g_menuOpen.store(open);
+                SetClickThrough(overlay.hwnd, !open);
+                if (!open)
+                {
+                    SaveConfig();
+                    if (roblox && IsWindow(roblox))
+                        SetForegroundWindow(roblox);
+                }
+            }
+            if (KeyPressed(g_settings.unloadKey))
+            {
+                g_running.store(false);
+                break;
+            }
         }
-        if (g_settings.espKey && KeyPressed(g_settings.espKey))
+    if (g_settings.espKey && KeyPressed(g_settings.espKey))
+        {
             g_settings.esp = !g_settings.esp;
+            Notify(g_settings.esp ? "ESP on" : "ESP off");
+        }
         if (g_settings.silentKey && KeyPressed(g_settings.silentKey))
+        {
             g_settings.silentAim = !g_settings.silentAim;
+            Notify(g_settings.silentAim ? "Silent aim on" : "Silent aim off");
+        }
         if (g_settings.killAuraKey && KeyPressed(g_settings.killAuraKey))
+        {
             g_settings.killAura = !g_settings.killAura;
+            Notify(g_settings.killAura ? "Kill aura on" : "Kill aura off");
+        }
         if (g_settings.farmKey && KeyPressed(g_settings.farmKey))
+        {
             g_settings.autoFarm = !g_settings.autoFarm;
+            Notify(g_settings.autoFarm ? "Auto farm on" : "Auto farm off");
+        }
         if (g_settings.teleportKey && KeyPressed(g_settings.teleportKey))
+        {
             g_rt.pendingAction = "tp_cursor";
+            Notify("Teleport to cursor");
+        }
+        if (g_settings.darkTheme != g_lastDarkTheme)
+        {
+            g_lastDarkTheme = g_settings.darkTheme;
+            ApplyTheme(g_lastDarkTheme);
+        }
+        if (g_settings.streamProof != g_lastStreamProof)
+        {
+            g_lastStreamProof = g_settings.streamProof;
+            SetWindowDisplayAffinity(overlay.hwnd, g_lastStreamProof ? 0x00000011u : 0u);
+        }
 
         if (!proc.handle || !proc.alive())
         {
@@ -2930,6 +3340,7 @@ static void RunOverlay()
             {
                 g_status = "Attached";
                 g_attached.store(true);
+                g_attachedPid.store(proc.pid);
             }
             else
             {
@@ -2939,7 +3350,15 @@ static void RunOverlay()
         if (!roblox || !IsWindow(roblox))
             roblox = FindRobloxWindow(proc.pid);
         if (roblox)
+        {
             PositionOverlay(overlay.hwnd, roblox);
+            const bool unfocused = g_settings.hideUnfocused && !g_menuOpen.load() && GetForegroundWindow() != roblox;
+            if (unfocused != g_overlayHidden)
+            {
+                g_overlayHidden = unfocused;
+                ShowWindow(overlay.hwnd, unfocused ? SW_HIDE : SW_SHOWNOACTIVATE);
+            }
+        }
 
         GameState snapshot;
         if (proc.handle && proc.alive())
@@ -3047,6 +3466,7 @@ static void RunSelftest()
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     LoadConfig();
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
