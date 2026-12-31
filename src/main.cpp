@@ -1,4 +1,4 @@
-// Forma External v1.4.1 - real external overlay for Roblox 0.751.0.7511608.
+// Forma External v1.4.2 - real external overlay for Roblox 0.751.0.7511608.
 // Separate process: reads RobloxPlayerBeta.exe memory with the Forma offsets,
 // renders an ImGui overlay over the Roblox window, and writes movement values.
 #include <windows.h>
@@ -32,7 +32,7 @@
 using json = nlohmann::json;
 using namespace ext;
 
-inline constexpr const char* kVersion = "1.4.1";
+inline constexpr const char* kVersion = "1.4.2";
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -598,17 +598,53 @@ static void RefreshGame(const Process& proc, GameState& g)
 
     std::vector<uintptr_t> playerInstances;
     proc.readChildren(g.players, playerInstances);
+    struct PlayerCacheEntry
+    {
+        uintptr_t character = 0, humanoid = 0, hrp = 0, head = 0;
+        std::string name, displayName;
+        std::chrono::steady_clock::time_point resolved{};
+    };
+    static std::unordered_map<uintptr_t, PlayerCacheEntry> playerCache;
+    const auto cacheNow = std::chrono::steady_clock::now();
     for (uintptr_t p : playerInstances)
     {
-        std::string cls;
-        if (!proc.readClassName(p, cls) || cls != "Player")
-            continue;
+        PlayerCacheEntry* ce = nullptr;
+        auto cacheIt = playerCache.find(p);
+        if (cacheIt != playerCache.end())
+            ce = &cacheIt->second;
+        uintptr_t model = 0;
+        const bool haveModel = proc.read(p + Offsets::Player::ModelInstance, model);
+        const bool cacheFresh = ce && std::chrono::duration_cast<std::chrono::milliseconds>(cacheNow - ce->resolved).count() < 3000;
+        if (!cacheFresh || !haveModel || model != ce->character || (ce->character && !ce->humanoid))
+        {
+            std::string cls;
+            if (!proc.readClassName(p, cls) || cls != "Player")
+                continue;
+            PlayerCacheEntry fresh;
+            proc.readInstanceName(p, fresh.name);
+            if (!ReadDisplayName(proc, p, fresh.displayName))
+                fresh.displayName = fresh.name;
+            fresh.character = model;
+            if (fresh.character)
+            {
+                fresh.humanoid = proc.findChild(fresh.character, "Humanoid");
+                fresh.hrp = proc.findChild(fresh.character, "Part", "HumanoidRootPart");
+                fresh.head = proc.findChild(fresh.character, "Part", "Head");
+            }
+            fresh.resolved = cacheNow;
+            ce = &playerCache[p];
+            *ce = std::move(fresh);
+        }
+
         PlayerEntity e;
         e.player = p;
         e.isLocal = (p == g.localPlayer);
-        proc.readInstanceName(p, e.name);
-        if (!ReadDisplayName(proc, p, e.displayName))
-            e.displayName = e.name;
+        e.name = ce->name;
+        e.displayName = ce->displayName;
+        e.character = ce->character;
+        e.humanoid = ce->humanoid;
+        e.hrp = ce->hrp;
+        e.head = ce->head;
         uintptr_t team = 0;
         if (proc.read(p + Offsets::Player::Team, team) && team)
         {
@@ -621,70 +657,61 @@ static void RefreshGame(const Process& proc, GameState& g)
                 e.hasTeamColor = true;
             }
         }
-        proc.read(p + Offsets::Player::ModelInstance, e.character);
-        if (e.character)
+        if (e.humanoid)
         {
-            e.humanoid = proc.findChild(e.character, "Humanoid");
-            if (e.humanoid)
+            if (!proc.read(e.humanoid + Offsets::Humanoid::Health, e.health) ||
+                !proc.read(e.humanoid + Offsets::Humanoid::MaxHealth, e.maxHealth))
             {
-                proc.read(e.humanoid + Offsets::Humanoid::Health, e.health);
-                proc.read(e.humanoid + Offsets::Humanoid::MaxHealth, e.maxHealth);
-                proc.read(e.humanoid + Offsets::Humanoid::HumanoidRootPart, e.hrp);
+                ce->resolved = {};
             }
-            if (!e.hrp)
-                e.hrp = proc.findChild(e.character, "Part", "HumanoidRootPart");
-            if (e.hrp)
+        }
+        if (e.hrp && proc.readPrimitivePosition(e.hrp, e.pos))
+        {
+            e.valid = true;
+            if (g_settings.aimbotPrediction || g_settings.projectileAim)
             {
-                if (proc.readPrimitivePosition(e.hrp, e.pos))
+                uintptr_t prim = 0;
+                if (proc.read(e.hrp + Offsets::BasePart::Primitive, prim) && prim)
+                    proc.read(prim + Offsets::Primitive::AssemblyLinearVelocity, e.velocity);
+            }
+            if (g_settings.espArmor && e.character)
+            {
+                for (const char* armorName : {"Armor", "Shield", "Defense", "Mana"})
                 {
-                    e.valid = true;
-                    if (g_settings.aimbotPrediction || g_settings.projectileAim)
+                    uintptr_t armorInst = proc.findChild(e.character, armorName);
+                    if (armorInst)
                     {
-                        uintptr_t prim = 0;
-                        if (proc.read(e.hrp + Offsets::BasePart::Primitive, prim) && prim)
-                            proc.read(prim + Offsets::Primitive::AssemblyLinearVelocity, e.velocity);
-                    }
-                    if (g_settings.espArmor)
-                    {
-                        for (const char* armorName : {"Armor", "Shield", "Defense", "Mana"})
+                        float v = 0.f;
+                        if (proc.read(armorInst + Offsets::Value::Value, v))
                         {
-                            uintptr_t armorInst = proc.findChild(e.character, armorName);
-                            if (armorInst)
-                            {
-                                float v = 0.f;
-                                if (proc.read(armorInst + Offsets::Value::Value, v))
-                                {
-                                    e.armor = v;
-                                    e.maxArmor = 100.f;
-                                    break;
-                                }
-                            }
+                            e.armor = v;
+                            e.maxArmor = 100.f;
+                            break;
                         }
                     }
-                    e.head = proc.findChild(e.character, "Part", "Head");
-                    if (e.head && proc.readPrimitivePosition(e.head, e.headPos))
-                    {
-                    }
-                    else
-                    {
-                        e.headPos = {e.pos.x, e.pos.y + 1.5f, e.pos.z};
-                    }
-                    if (g_settings.espSkeleton)
-                    {
-                        static std::unordered_map<uintptr_t, std::pair<std::chrono::steady_clock::time_point, std::vector<Bone>>> boneCache;
-                        const auto now = std::chrono::steady_clock::now();
-                        auto it = boneCache.find(e.character);
-                        if (it != boneCache.end() &&
-                            std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.first).count() < 250)
-                        {
-                            e.bones = it->second.second;
-                        }
-                        else
-                        {
-                            ReadBones(proc, e.character, e);
-                            boneCache[e.character] = {now, e.bones};
-                        }
-                    }
+                }
+            }
+            if (e.head && proc.readPrimitivePosition(e.head, e.headPos))
+            {
+            }
+            else
+            {
+                e.headPos = {e.pos.x, e.pos.y + 1.5f, e.pos.z};
+            }
+            if (g_settings.espSkeleton && e.character)
+            {
+                static std::unordered_map<uintptr_t, std::pair<std::chrono::steady_clock::time_point, std::vector<Bone>>> boneCache;
+                const auto now = std::chrono::steady_clock::now();
+                auto it = boneCache.find(e.character);
+                if (it != boneCache.end() &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.first).count() < 250)
+                {
+                    e.bones = it->second.second;
+                }
+                else
+                {
+                    ReadBones(proc, e.character, e);
+                    boneCache[e.character] = {now, e.bones};
                 }
             }
         }
@@ -4140,8 +4167,9 @@ static void RunOverlay()
         }
         g_frameCount.store(g_frameCount.load() + 1);
         const auto spentMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - frameStart).count();
-        if (spentMs < 15)
-            std::this_thread::sleep_for(std::chrono::milliseconds(15 - spentMs));
+        const long long targetMs = g_menuOpen.load() ? 15 : 30;
+        if (spentMs < targetMs)
+            std::this_thread::sleep_for(std::chrono::milliseconds(targetMs - spentMs));
     }
     overlay.destroy();
     proc.detach();
