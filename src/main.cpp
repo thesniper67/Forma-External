@@ -1,4 +1,4 @@
-// Forma External v1.4.0 - real external overlay for Roblox 0.751.0.7511608.
+// Forma External v1.4.1 - real external overlay for Roblox 0.751.0.7511608.
 // Separate process: reads RobloxPlayerBeta.exe memory with the Forma offsets,
 // renders an ImGui overlay over the Roblox window, and writes movement values.
 #include <windows.h>
@@ -32,7 +32,7 @@
 using json = nlohmann::json;
 using namespace ext;
 
-inline constexpr const char* kVersion = "1.4.0";
+inline constexpr const char* kVersion = "1.4.1";
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -1649,7 +1649,10 @@ static void RunBridgeSync(const Process& proc)
 {
     const auto now = std::chrono::steady_clock::now();
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_rt.lastBridgeSync).count();
-    if (ms < 200)
+    if (ms < 250)
+        return;
+    static std::chrono::steady_clock::time_point bridgeBackoff{};
+    if (now < bridgeBackoff)
         return;
     g_rt.lastBridgeSync = now;
     if (!proc.pid)
@@ -1682,6 +1685,7 @@ static void RunBridgeSync(const Process& proc)
         {
             g_rt.bridgeOk = false;
             g_rt.bridgeStatus = "module bridge: " + error;
+            bridgeBackoff = now + std::chrono::seconds(3);
             return;
         }
     }
@@ -1706,6 +1710,7 @@ static void RunBridgeSync(const Process& proc)
         {
             g_rt.bridgeOk = false;
             g_rt.bridgeStatus = "module bridge: " + error;
+            bridgeBackoff = now + std::chrono::seconds(3);
         }
     }
     // Pull agent outputs written into the module workspace.
@@ -2019,6 +2024,7 @@ static ImFont* g_fontBrand = nullptr;
 static HWND g_overlayHwnd = nullptr;
 static HWND g_robloxHwnd = nullptr;
 static int g_page = 0;
+static bool g_centerMenu = true;
 static float g_rowW = 600.f;
 static float g_rowX = 0.f, g_rowY = 0.f, g_rowH = 0.f;
 static ImVec2 g_rowNext(0.f, 0.f);
@@ -3067,12 +3073,24 @@ static void DrawMenu()
     if (!g_menuOpen.load())
         return;
     ImGuiIO& io = ImGui::GetIO();
-    ImGui::SetNextWindowSize(ImVec2(960.f, 640.f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    const float menuW = std::min(960.f, std::max(520.f, io.DisplaySize.x - 24.f));
+    const float menuH = std::min(640.f, std::max(360.f, io.DisplaySize.y - 24.f));
+    ImGui::SetNextWindowSize(ImVec2(menuW, menuH), ImGuiCond_Always);
+    if (g_centerMenu)
+    {
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        g_centerMenu = false;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16.f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(g_th.windowBg));
     ImGui::Begin("##forma", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    {
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const ImVec2 wsz = ImGui::GetWindowSize();
+        if (wpos.x < 0.f || wpos.y < 0.f || wpos.x + wsz.x > io.DisplaySize.x + 0.5f || wpos.y + wsz.y > io.DisplaySize.y + 0.5f)
+            ImGui::SetWindowPos(ImVec2(std::max(0.f, (io.DisplaySize.x - wsz.x) * 0.5f), std::max(0.f, (io.DisplaySize.y - wsz.y) * 0.5f)));
+    }
     const ImVec2 wp = ImGui::GetWindowPos();
     const ImVec2 ws = ImGui::GetWindowSize();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3859,6 +3877,15 @@ static void PositionOverlay(HWND overlay, HWND roblox)
     ClientToScreen(roblox, &tl);
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
+    static HWND lastTarget = nullptr;
+    static int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
+    if (overlay == lastTarget && tl.x == lastX && tl.y == lastY && w == lastW && h == lastH)
+        return;
+    lastTarget = overlay;
+    lastX = tl.x;
+    lastY = tl.y;
+    lastW = w;
+    lastH = h;
     SetWindowPos(overlay, HWND_TOPMOST, tl.x, tl.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
@@ -3934,8 +3961,11 @@ static void RunOverlay()
     float fpsAccum = 0.f;
     auto lastFps = lastFrame;
 
+    GameState snapshot;
+    auto lastRefresh = std::chrono::steady_clock::now() - std::chrono::milliseconds(100);
     while (g_running.load())
     {
+        const auto frameStart = std::chrono::steady_clock::now();
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
@@ -3962,6 +3992,8 @@ static void RunOverlay()
             {
                 const bool open = !g_menuOpen.load();
                 g_menuOpen.store(open);
+                if (open)
+                    g_centerMenu = true;
                 SetClickThrough(overlay.hwnd, !open);
                 if (!open)
                 {
@@ -4040,9 +4072,11 @@ static void RunOverlay()
             }
         }
 
-        GameState snapshot;
-        if (proc.handle && proc.alive())
+        const bool refreshDue =
+            std::chrono::duration_cast<std::chrono::milliseconds>(frameStart - lastRefresh).count() >= 33;
+        if (proc.handle && proc.alive() && (refreshDue || (g_selftest.load() && !g_selftestDone.load())))
         {
+            lastRefresh = frameStart;
             std::lock_guard<std::mutex> lock(g_gameMutex);
             RefreshGame(proc, g_game);
             ApplyWorldWrites(proc, g_game);
@@ -4105,7 +4139,9 @@ static void RunOverlay()
             lastFps = now;
         }
         g_frameCount.store(g_frameCount.load() + 1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto spentMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - frameStart).count();
+        if (spentMs < 15)
+            std::this_thread::sleep_for(std::chrono::milliseconds(15 - spentMs));
     }
     overlay.destroy();
     proc.detach();
